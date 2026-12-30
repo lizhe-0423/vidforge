@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+apps/**/.env
+apps/**/.env.*
+*.pem
+*.key
+*.p12
+*.crt
+*.log
+
+# Build artifacts
+dist/
+apps/*/dist/
+*.tsbuildinfo
+
+# Local runtime media storage, DB volumes & customer/private datasets
+data/*
+!data/storage/
+data/storage/*
+!data/storage/.gitkeep
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,74 @@
+import { create } from 'zustand';
+
+import type { AspectRatio, NavPage } from '../types/vidforge';
+
+interface WorkspaceState {
+  activePage: NavPage;
+  activeProjectId: string | null;
+  templateId: string;
+  providerId: string;
+  imageProviderId: string;
+  aspectRatio: AspectRatio;
+  language: string;
+  targetDurationSec: number;
+  variantCount: number;
+  brief: string;
+  selectedAssetIds: string[];
+  activeRecipeId: string | null;
+  toastMessage: string | null;
+
+  setActivePage: (page: NavPage) => void;
+  setActiveProjectId: (id: string | null) => void;
+  setTemplateId: (id: string) => void;
+  setProviderId: (id: string) => void;
+  setImageProviderId: (id: string) => void;
+  setAspectRatio: (ratio: AspectRatio) => void;
+  setLanguage: (lang: string) => void;
+  setTargetDurationSec: (sec: number) => void;
+  setVariantCount: (count: number) => void;
+  setBrief: (brief: string) => void;
+  toggleAssetId: (id: string) => void;
+  setActiveRecipeId: (id: string | null) => void;
+  showToast: (msg: string) => void;
+}
+
+let toastTimeout: ReturnType<typeof setTimeout> | undefined;
+
+export const useWorkspaceStore = create<WorkspaceState>((set) => ({
+  activePage: 'studio',
+  activeProjectId: null,
+  templateId: 'hook_mix',
+  providerId: 'local_studio',
+  imageProviderId: 'local_image',
+  aspectRatio: '9:16',
+  language: '中文',
+  targetDurationSec: 30,
+  variantCount: 3,
+  brief: '',
+  selectedAssetIds: [],
+  activeRecipeId: null,
+  toastMessage: null,
+
+  setActivePage: (activePage) => set({ activePage }),
+  setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
+  setTemplateId: (templateId) => set({ templateId }),
+  setProviderId: (providerId) => set({ providerId }),
+  setImageProviderId: (imageProviderId) => set({ imageProviderId }),
+  setAspectRatio: (aspectRatio) => set({ aspectRatio }),
+  setLanguage: (language) => set({ language }),
+  setTargetDurationSec: (targetDurationSec) => set({ targetDurationSec }),
+  setVariantCount: (variantCount) => set({ variantCount }),
+  setBrief: (brief) => set({ brief }),
+  toggleAssetId: (id) =>
+    set((state) => ({
+      selectedAssetIds: state.selectedAssetIds.includes(id)
+        ? state.selectedAssetIds.filter((item) => item !== id)
+        : [...state.selectedAssetIds, id],
+    })),
+  setActiveRecipeId: (activeRecipeId) => set({ activeRecipeId }),
+  showToast: (msg) => {
+    if (toastTimeout) clearTimeout(toastTimeout);
+    set({ toastMessage: msg });
+    toastTimeout = setTimeout(() => set({ toastMessage: null }), 2800);
+  },
+}));

@@ -1,0 +1,271 @@
+import type {
+  AspectRatio,
+  AssetItem,
+  AssetKind,
+  DictionaryConfig,
+  EnhancePromptResponse,
+  ImageProviderMeta,
+  ProviderMeta,
+  ScriptScene,
+  ShotSourceType,
+  TemplateMeta,
+  VideoProject,
+  ViralRecipe,
+  VoiceMeta,
+} from '../types/vidforge';
+
+const API_BASE = '/api/v1';
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...init?.headers,
+    },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(body.detail || `请求失败 ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+/**
+ * 前台创作工作台 API 客户端（/api/v1）。
+ * 覆盖四闸门制片流：素材资产、动态多幕分镜、关键帧先行画板、并发视频生成与热点四维拆解。
+ */
+export const api = {
+  /** 查询后台已上架母版列表 */
+  listTemplates: () => request<TemplateMeta[]>('/templates'),
+  /** 查询后台已启用视频引擎 */
+  listProviders: () => request<ProviderMeta[]>('/providers'),
+  /** 查询后台已启用关键帧生图引擎 */
+  listImageProviders: () => request<ImageProviderMeta[]>('/image-providers'),
+  /** 查询可用多语种神经网络配音音色 */
+  listVoices: () => request<VoiceMeta[]>('/voices'),
+  /** 读取后台动态分类与语种字典 */
+  getDictionaries: () => request<DictionaryConfig>('/dictionaries'),
+  /** 获取全部已入库素材 */
+  listAssets: () => request<AssetItem[]>('/assets'),
+  /** 获取历史四维拆解热点配方 */
+  listRecipes: () => request<ViralRecipe[]>('/recipes'),
+  /** 获取全部视频任务 */
+  listProjects: () => request<VideoProject[]>('/projects'),
+
+  /** 上传并入库新素材 */
+  uploadAsset: (params: {
+    file: File;
+    groupName: string;
+    tagHandle: string;
+    title: string;
+    kind: AssetKind;
+    category: string;
+  }) => {
+    const form = new FormData();
+    form.append('file', params.file);
+    form.append('group_name', params.groupName);
+    form.append('tag_handle', params.tagHandle);
+    form.append('title', params.title);
+    form.append('kind', params.kind);
+    form.append('category', params.category);
+    return request<AssetItem>('/assets/upload', { method: 'POST', body: form });
+  },
+
+  /** 删除指定素材 */
+  deleteAsset: (assetId: string) =>
+    request<{ deleted: boolean }>(`/assets/${assetId}`, { method: 'DELETE' }),
+
+  /** 提示词润色扩写助手 */
+  enhancePrompt: (payload: {
+    raw_prompt: string;
+    template_id: string;
+    aspect_ratio: AspectRatio;
+    language: string;
+    asset_handles: string[];
+  }) =>
+    request<EnhancePromptResponse>('/prompt/enhance', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 四维深度拆解参考视频 */
+  analyzeReference: (params: {
+    title: string;
+    sourceUrl?: string;
+    assetId?: string;
+    targetDurationHint?: number;
+    file?: File | null;
+  }) => {
+    const form = new FormData();
+    form.append('title', params.title);
+    form.append('source_url', params.sourceUrl || '');
+    form.append('asset_id', params.assetId || '');
+    form.append('target_duration_hint', String(params.targetDurationHint || 30));
+    if (params.file) {
+      form.append('file', params.file);
+    }
+    return request<ViralRecipe>('/recipes/analyze', { method: 'POST', body: form });
+  },
+
+  /** 删除指定拆解配方 */
+  deleteRecipe: (recipeId: string) =>
+    request<{ deleted: boolean }>(`/recipes/${recipeId}`, { method: 'DELETE' }),
+
+  /** 创建任务并按自由目标时长规划多幕分镜 */
+  createProject: (payload: {
+    title?: string;
+    brief: string;
+    template_id: string;
+    provider_id: string;
+    image_provider_id?: string;
+    aspect_ratio: AspectRatio;
+    language: string;
+    target_duration_sec: number;
+    variant_count: number;
+    asset_ids: string[];
+    recipe_id?: string | null;
+    auto_generate?: boolean;
+  }) =>
+    request<VideoProject>('/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 追加新分镜镜头 */
+  addShot: (
+    projectId: string,
+    payload: {
+      act: string;
+      title: string;
+      source_type: ShotSourceType;
+      duration_sec: number;
+      prompt: string;
+      narration: string;
+      subtitle_text: string;
+      chain_from_previous: boolean;
+    }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/shots`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 删除指定分镜镜头 */
+  deleteShot: (projectId: string, shotId: string) =>
+    request<VideoProject>(`/projects/${projectId}/shots/${shotId}`, {
+      method: 'DELETE',
+    }),
+
+  /** AI 编剧多轮打磨剧本 */
+  polishScript: (
+    projectId: string,
+    payload: { instruction?: string; quick_action?: string | null }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/script/polish`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 保存手动编辑后的商业剧本与定妆配置 */
+  updateScript: (
+    projectId: string,
+    payload: {
+      title?: string;
+      logline?: string;
+      tone?: string;
+      hook_strategy?: string;
+      voice_id?: string;
+      bgm_mood?: string;
+      asset_ids?: string[];
+      scenes?: ScriptScene[];
+    }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/script`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 定稿剧本并编译为结构化多幕分镜 */
+  compileScript: (projectId: string) =>
+    request<VideoProject>(`/projects/${projectId}/script/compile`, {
+      method: 'POST',
+    }),
+
+  /** 并发合成全片或单镜真实多语配音 */
+  generateTts: (projectId: string, payload: { voice_id?: string; shot_id?: string | null }) =>
+    request<VideoProject>(`/projects/${projectId}/tts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 编辑单镜参数与文案 */
+  updateShot: (
+    projectId: string,
+    shotId: string,
+    payload: {
+      act?: string;
+      title?: string;
+      source_type?: ShotSourceType;
+      duration_sec?: number;
+      prompt?: string;
+      narration?: string;
+      subtitle_text?: string;
+      camera_shot?: string;
+      camera_motion?: string;
+      lighting_mood?: string;
+      real_clip_asset_id?: string;
+      chain_from_previous?: boolean;
+    }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/shots/${shotId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 并发批量生成高清首帧画板 */
+  generateKeyframes: (projectId: string) =>
+    request<VideoProject>(`/projects/${projectId}/keyframes?background=true`, {
+      method: 'POST',
+    }),
+
+  /** 单独重画某一镜高清首帧图 */
+  redrawKeyframe: (projectId: string, shotId: string, payload: { prompt?: string }) =>
+    request<VideoProject>(`/projects/${projectId}/shots/${shotId}/keyframe`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 后台并发扇出生成全部镜头视频 */
+  generateProjectShots: (projectId: string) =>
+    request<VideoProject>(`/projects/${projectId}/generate?background=true`, {
+      method: 'POST',
+    }),
+
+  /** 单独重抽某一镜视频片段 */
+  redrawShot: (
+    projectId: string,
+    shotId: string,
+    payload: { prompt?: string; provider_id?: string; real_clip_asset_id?: string }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/shots/${shotId}/redraw`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 合成主成片并输出去重变体包 */
+  composeProject: (
+    projectId: string,
+    payload: {
+      variant_count?: number;
+      burn_subtitles?: boolean;
+      enable_hud_shell?: boolean;
+      bgm_mood?: string;
+      use_tts_audio?: boolean;
+    }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/compose`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+};
