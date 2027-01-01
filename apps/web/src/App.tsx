@@ -4,19 +4,26 @@ import { api } from './api/client';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { AssetsPage } from './pages/AssetsPage';
+import { CarouselStudioPage } from './pages/CarouselStudioPage';
 import { ClonePage } from './pages/ClonePage';
+import { FlowPage } from './pages/FlowPage';
+import { ImageStudioPage } from './pages/ImageStudioPage';
 import { OutputsPage } from './pages/OutputsPage';
 import { StudioPage } from './pages/StudioPage';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
 
 export default function App() {
-  const { activePage, activeProjectId, toastMessage } = useWorkspaceStore();
+  const { activePage, studioTab, assetsTab, activeProjectId, toastMessage } = useWorkspaceStore();
 
   const templatesQuery = useQuery({ queryKey: ['templates'], queryFn: api.listTemplates });
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.listProviders });
+  const imageProvidersQuery = useQuery({
+    queryKey: ['image-providers'],
+    queryFn: api.listImageProviders,
+  });
   const voicesQuery = useQuery({ queryKey: ['voices'], queryFn: api.listVoices });
   const dictQuery = useQuery({ queryKey: ['dictionaries'], queryFn: api.getDictionaries });
-  const assetsQuery = useQuery({ queryKey: ['assets'], queryFn: api.listAssets });
+  const assetsQuery = useQuery({ queryKey: ['assets'], queryFn: () => api.listAssets() });
   const recipesQuery = useQuery({ queryKey: ['recipes'], queryFn: api.listRecipes });
   const projectsQuery = useQuery({
     queryKey: ['projects'],
@@ -32,42 +39,68 @@ export default function App() {
 
   const templates = templatesQuery.data ?? [];
   const providers = providersQuery.data ?? [];
+  const imageProviders = imageProvidersQuery.data ?? [];
   const voices = voicesQuery.data ?? [];
   const dictionaries = dictQuery.data ?? { asset_categories: [], languages: ['中文', 'English'] };
   const assets = assetsQuery.data ?? [];
   const recipes = recipesQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
-  const inWorkspace = activePage === 'studio' && Boolean(activeProjectId);
+  const inProjectWorkspace = activePage === 'studio' && Boolean(activeProjectId);
 
   return (
     <div className="flex min-h-screen w-full bg-[#F6F5FC] text-[#1D1D1F]">
-      <Sidebar projectCount={projects.length} serviceOnline={!templatesQuery.isError} />
+      <Sidebar assetCount={assets.length} serviceOnline={!templatesQuery.isError} />
 
       <div className="flex-1 flex flex-col min-w-0">
         <TopBar />
 
         <main
-          className={`flex-1 w-full mx-auto px-4 md:px-6 py-5 ${
-            inWorkspace ? 'max-w-[1260px]' : 'max-w-[1060px]'
-          }`}
+          className={
+            activePage === 'flow'
+              ? 'flex-1 w-full min-w-0'
+              : `flex-1 w-full mx-auto px-4 md:px-6 py-5 ${
+                  inProjectWorkspace ? 'max-w-[1260px]' : 'max-w-[1060px]'
+                }`
+          }
         >
-          {activePage === 'studio' && (
-            <StudioPage
-              templates={templates}
-              providers={providers}
-              languages={dictionaries.languages}
+          {activePage === 'flow' && (
+            <FlowPage
               assets={assets}
-              projects={projects}
+              providers={providers}
+              imageProviders={imageProviders}
               voices={voices}
             />
           )}
-          {activePage === 'clone' && (
-            <ClonePage recipes={recipes} assets={assets} projects={projects} />
-          )}
-          {activePage === 'assets' && (
-            <AssetsPage assets={assets} categories={dictionaries.asset_categories} />
-          )}
-          {activePage === 'outputs' && <OutputsPage projects={projects} />}
+
+          {activePage === 'studio' &&
+            (inProjectWorkspace || studioTab === 'video' ? (
+              <StudioPage
+                templates={templates}
+                providers={providers}
+                imageProviders={imageProviders}
+                languages={dictionaries.languages}
+                assets={assets}
+                projects={projects}
+                voices={voices}
+              />
+            ) : studioTab === 'image' ? (
+              <ImageStudioPage assets={assets} imageProviders={imageProviders} />
+            ) : studioTab === 'carousel' ? (
+              <CarouselStudioPage
+                assets={assets}
+                imageProviders={imageProviders}
+                languages={dictionaries.languages}
+              />
+            ) : (
+              <ClonePage recipes={recipes} assets={assets} projects={projects} />
+            ))}
+
+          {activePage === 'assets' &&
+            (assetsTab === 'media' ? (
+              <AssetsPage assets={assets} categories={dictionaries.asset_categories} />
+            ) : (
+              <OutputsPage projects={projects} />
+            ))}
         </main>
       </div>
 

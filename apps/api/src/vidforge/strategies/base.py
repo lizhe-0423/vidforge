@@ -27,6 +27,10 @@ class ShotExecutionContext:
     provider: VideoProvider
     assets_by_id: dict[str, AssetItem]
     first_frame_override: Path | None = None
+    project_id: str = ""
+    draft_mode: bool = False
+    draft_task_id: str | None = None
+    resolution: str = "720p"
 
     def resolve_first_frame(self) -> Path | None:
         """优先使用尾帧接力帧，其次使用本镜锁定的高清首帧关键图。"""

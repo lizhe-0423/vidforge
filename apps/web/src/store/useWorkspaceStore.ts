@@ -1,9 +1,12 @@
 import { create } from 'zustand';
 
-import type { AspectRatio, NavPage } from '../types/vidforge';
+import type { AspectRatio, AssetsSubTab, NavPage, StudioSubTab } from '../types/vidforge';
 
 interface WorkspaceState {
   activePage: NavPage;
+  studioTab: StudioSubTab;
+  assetsTab: AssetsSubTab;
+  activeFlowSessionId: string | null;
   activeProjectId: string | null;
   templateId: string;
   providerId: string;
@@ -18,6 +21,9 @@ interface WorkspaceState {
   toastMessage: string | null;
 
   setActivePage: (page: NavPage) => void;
+  setStudioTab: (tab: StudioSubTab) => void;
+  setAssetsTab: (tab: AssetsSubTab) => void;
+  setActiveFlowSessionId: (id: string | null) => void;
   setActiveProjectId: (id: string | null) => void;
   setTemplateId: (id: string) => void;
   setProviderId: (id: string) => void;
@@ -35,7 +41,10 @@ interface WorkspaceState {
 let toastTimeout: ReturnType<typeof setTimeout> | undefined;
 
 export const useWorkspaceStore = create<WorkspaceState>((set) => ({
-  activePage: 'studio',
+  activePage: 'flow',
+  studioTab: 'video',
+  assetsTab: 'media',
+  activeFlowSessionId: null,
   activeProjectId: null,
   templateId: 'hook_mix',
   providerId: 'local_studio',
@@ -50,6 +59,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   toastMessage: null,
 
   setActivePage: (activePage) => set({ activePage }),
+  setStudioTab: (studioTab) => set({ studioTab }),
+  setAssetsTab: (assetsTab) => set({ assetsTab }),
+  setActiveFlowSessionId: (activeFlowSessionId) => set({ activeFlowSessionId }),
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setTemplateId: (templateId) => set({ templateId }),
   setProviderId: (providerId) => set({ providerId }),
@@ -69,6 +81,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   showToast: (msg) => {
     if (toastTimeout) clearTimeout(toastTimeout);
     set({ toastMessage: msg });
-    toastTimeout = setTimeout(() => set({ toastMessage: null }), 2800);
+    toastTimeout = setTimeout(() => set({ toastMessage: null }), 2600);
   },
 }));

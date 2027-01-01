@@ -66,34 +66,31 @@ class LocalStudioProvider(VideoProvider):
         if anchor_img is not None:
             ref_img = anchor_img
             frames = max(30, int(request.duration_sec * 30))
-            filter_complex = (
-                f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
+            vf = (
+                f"scale={width}:{height}:force_original_aspect_ratio=increase,"
                 f"crop={width}:{height},zoompan=z='min(zoom+0.0018,1.15)':"
                 f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:"
-                f"s={width}x{height}:fps=30[bg];"
-                f"[bg][1:v]overlay=0:0,format=yuv420p[v]"
+                f"s={width}x{height}:fps=30,format=yuv420p"
             )
             cmd = [
                 "ffmpeg",
                 "-y",
                 "-i",
                 str(ref_img),
-                "-i",
-                str(overlay_path),
                 "-f",
                 "lavfi",
                 "-t",
                 f"{request.duration_sec:.2f}",
                 "-i",
                 f"sine=frequency={freq}:sample_rate=44100",
-                "-filter_complex",
-                filter_complex,
+                "-vf",
+                vf,
                 "-map",
-                "[v]",
+                "0:v:0",
                 "-map",
-                "2:a",
+                "1:a:0",
                 "-af",
-                "volume=0.05",
+                "volume=0.04",
                 "-c:v",
                 "libx264",
                 "-preset",

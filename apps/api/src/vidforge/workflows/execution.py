@@ -17,6 +17,11 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from pathlib import Path
 
+from vidforge.agent.consistency import (
+    BestImageSelector,
+    CameraTreePlanner,
+    ReferenceImageSelector,
+)
 from vidforge.composer.ffmpeg_composer import extract_last_frame
 from vidforge.core.events import event_bus
 from vidforge.core.storage import MediaStorage
@@ -81,6 +86,12 @@ class AsyncConcurrentEngine(ExecutionEngine):
             storage=storage,
             credentials=creds,
         )
+        camera_planner = CameraTreePlanner()
+        ref_selector = ReferenceImageSelector(creds)
+        best_selector = BestImageSelector(creds)
+        num_candidates = 2 if bool(creds.get("enable_best_of_n_keyframes", False)) else 1
+        waves, parent_map = camera_planner.execution_waves(project.storyboard.shots)
+        generated_keyframes: dict[str, Path] = {}
         sem = asyncio.Semaphore(self.max_concurrency)
         started = time.perf_counter()
 
@@ -88,20 +99,41 @@ class AsyncConcurrentEngine(ExecutionEngine):
             if shot.source_type == "code_cta":
                 return
             async with sem:
-                ref_paths = _resolve_ref_paths(shot, assets_by_id)
+                # 若存在机位父锚点且已渲染完成，自动将父锚点关键帧并入参考图队列保持空间与主体统一
+                parent_id = parent_map.get(shot.id)
+                candidate_assets = [
+                    assets_by_id[aid]
+                    for aid in (shot.reference_image_ids or list(assets_by_id.keys()))
+                    if aid in assets_by_id
+                ]
+                sel = await ref_selector.select(
+                    assets=candidate_assets,
+                    prompt=shot.prompt,
+                    max_refs=4,
+                )
+                ref_paths = list(sel.selected_paths) if sel.selected_paths else _resolve_ref_paths(shot, assets_by_id)
+                if parent_id and parent_id in generated_keyframes:
+                    parent_kf = generated_keyframes[parent_id]
+                    if parent_kf.exists() and parent_kf not in ref_paths:
+                        ref_paths.insert(0, parent_kf)
+
                 next_ver = shot.keyframe_version + 1
                 try:
-                    res = await image_provider.generate_keyframe(
-                        KeyframeRequest(
+                    res = await best_selector.generate_best(
+                        provider=image_provider,
+                        request=KeyframeRequest(
                             shot_id=shot.id,
-                            prompt=shot.prompt,
+                            prompt=sel.compiled_prompt or shot.prompt,
                             aspect_ratio=project.aspect_ratio,
-                            reference_image_paths=ref_paths,
+                            reference_image_paths=ref_paths[:4],
                             version=next_ver,
                             title=shot.title,
                             act=shot.act,
-                        )
+                            num_candidates=num_candidates,
+                        ),
+                        num_candidates=num_candidates,
                     )
+                    generated_keyframes[shot.id] = res.image_path
                     await self._update_shot_keyframe(
                         project_id,
                         shot.id,
@@ -111,6 +143,7 @@ class AsyncConcurrentEngine(ExecutionEngine):
                         path=str(res.image_path),
                         cost=res.cost_cny,
                         error=None,
+                        camera_parent_shot_id=parent_id,
                     )
                     await event_bus.publish(
                         project_id,
@@ -126,9 +159,12 @@ class AsyncConcurrentEngine(ExecutionEngine):
                         path=shot.keyframe_path,
                         cost=0.0,
                         error=str(exc),
+                        camera_parent_shot_id=parent_id,
                     )
 
-        await asyncio.gather(*(_render_one(s) for s in project.storyboard.shots))
+        # 按机位依赖波次执行：第 0 波并发渲染全景/根锚点，第 1 波注入父锚点并发渲染子特写
+        for wave in waves:
+            await asyncio.gather(*(_render_one(s) for s in wave))
 
         async with self._project_locks[project_id], AsyncSessionLocal() as session:
             proj_repo = ProjectRepository(session)
@@ -163,6 +199,8 @@ class AsyncConcurrentEngine(ExecutionEngine):
             director=director,
             enable_vlm_qa=bool(creds.get("enable_vlm_qa", True)),
             max_qa_retries=int(creds.get("max_qa_retries", 1)),
+            enable_ledger=True,
+            enable_cache=bool(creds.get("enable_content_hash_cache", True)),
         )
 
         # 将镜头拆分为多条可并行执行的依赖链
@@ -202,6 +240,7 @@ class AsyncConcurrentEngine(ExecutionEngine):
                             provider=provider,
                             assets_by_id=assets_by_id,
                             first_frame_override=first_frame_override,
+                            project_id=project_id,
                         )
                         res = await strategy.execute(ctx)
                         prev_video_path = res.video_path
@@ -216,6 +255,8 @@ class AsyncConcurrentEngine(ExecutionEngine):
                             elapsed=res.elapsed_sec,
                             qa=res.qa,
                             error=None,
+                            external_job_id=res.external_job_id or None,
+                            is_draft=res.is_draft,
                             chained_keyframe_url=(
                                 storage.to_public_url(first_frame_override)
                                 if first_frame_override and not shot.keyframe_url
@@ -281,6 +322,7 @@ class AsyncConcurrentEngine(ExecutionEngine):
         path: str | None,
         cost: float,
         error: str | None,
+        camera_parent_shot_id: str | None = None,
     ) -> None:
         async with self._project_locks[project_id], AsyncSessionLocal() as session:
             proj_repo = ProjectRepository(session)
@@ -294,6 +336,8 @@ class AsyncConcurrentEngine(ExecutionEngine):
             shot.keyframe_version = version
             shot.keyframe_url = url
             shot.keyframe_path = path
+            if camera_parent_shot_id:
+                shot.camera_parent_shot_id = camera_parent_shot_id
             shot.cost_cny = round(shot.cost_cny + cost, 2)
             shot.error_message = error
             latest.total_cost_cny = round(sum(s.cost_cny for s in latest.storyboard.shots), 2)
@@ -312,6 +356,8 @@ class AsyncConcurrentEngine(ExecutionEngine):
         elapsed: float,
         qa,
         error: str | None,
+        external_job_id: str | None = None,
+        is_draft: bool = False,
         chained_keyframe_url: str | None = None,
         chained_keyframe_path: str | None = None,
     ) -> None:
@@ -331,6 +377,9 @@ class AsyncConcurrentEngine(ExecutionEngine):
             shot.elapsed_sec = elapsed
             shot.qa = qa
             shot.error_message = error
+            if external_job_id:
+                shot.external_job_id = external_job_id
+            shot.is_draft = is_draft
             if chained_keyframe_url and chained_keyframe_path:
                 shot.keyframe_url = chained_keyframe_url
                 shot.keyframe_path = chained_keyframe_path

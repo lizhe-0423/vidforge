@@ -8,7 +8,25 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 AspectRatio = Literal["9:16", "16:9", "1:1"]
-AssetKind = Literal["product_image", "real_clip", "reference_video"]
+AudioMixMode = Literal["mix", "tts_only", "native_only"]
+SubtitleStyle = Literal["pill", "karaoke_ass", "cinema_bar"]
+HudTheme = Literal["parts_shop", "gta_radar", "tech_spec"]
+ProviderJobStatus = Literal[
+    "submitting",
+    "polling",
+    "completed",
+    "failed",
+    "suspended",
+    "ambiguous",
+]
+AssetKind = Literal[
+    "product_image",
+    "real_clip",
+    "reference_video",
+    "generated_image",
+    "generated_video",
+    "generated_audio",
+]
 ShotSourceType = Literal["ai_i2v", "real_clip", "template_shell", "code_cta"]
 ShotStatus = Literal["planned", "generating", "qa_checking", "ready", "failed"]
 KeyframeStatus = Literal["idle", "generating", "ready", "failed"]
@@ -32,7 +50,10 @@ class AssetItem(BaseModel):
     tag_handle: str = Field(description="工坊内引用标识，以 @ 开头")
     title: str = Field(description="素材展示标题")
     kind: AssetKind = Field(
-        description="素材类型：product_image 参考图、real_clip 实拍片段、reference_video 参考视频"
+        description=(
+            "素材类型：product_image 参考图、real_clip 实拍片段、reference_video 参考视频、"
+            "generated_image 生成图片、generated_video 生成视频、generated_audio 生成语音"
+        )
     )
     file_url: str = Field(description="可访问的静态资源路径")
     file_path: str = Field(description="服务端存储绝对路径")
@@ -141,6 +162,10 @@ class ShotSpec(BaseModel):
     elapsed_sec: float = Field(default=0.0, description="最近一次生成耗时，单位秒")
     qa: QaResult | None = Field(default=None, description="自动质检结果")
     error_message: str | None = Field(default=None, description="生成失败时的错误信息")
+    external_job_id: str | None = Field(default=None, description="远端云模型任务 ID，用于断点续查或 Draft 升格")
+    is_draft: bool = Field(default=False, description="是否为 480p 快速预演草稿片")
+    camera_parent_shot_id: str | None = Field(default=None, description="机位依赖树中的父级锚点镜头 ID")
+    content_hash: str | None = Field(default=None, description="输入参数与参考素材内容指纹，用于增量缓存")
 
 
 class Storyboard(BaseModel):
@@ -319,11 +344,18 @@ class RuntimeModelConfig(BaseModel):
     )
     gemini_api_key_set: bool = Field(default=False, description="是否已配置 Google Gemini 与 Veo 密钥")
     volc_api_key_set: bool = Field(default=False, description="是否已配置火山引擎密钥")
-    volc_seedance_endpoint: str = Field(default="", description="火山引擎 Seedance 视频接入点 ID")
-    volc_seedream_endpoint: str = Field(default="", description="火山引擎 Seedream 生图接入点 ID")
+    volc_seedance_endpoint: str = Field(default="", description="火山引擎 Seedance 2.5 视频接入点 ID")
+    volc_seedance26_endpoint: str = Field(default="", description="火山引擎 Seedance 2.6 长镜头接入点 ID")
+    volc_seedream_endpoint: str = Field(default="", description="火山引擎 Seedream 4.5 生图接入点 ID")
+    volc_seedream55_endpoint: str = Field(default="", description="火山引擎 Seedream 5.5 生图接入点 ID")
     kling_access_key_set: bool = Field(default=False, description="是否已配置可灵访问凭证")
+    openrouter_api_key_set: bool = Field(default=False, description="是否已配置 OpenRouter 统一路由密钥")
+    open_api_key_set: bool = Field(default=False, description="是否已配置企业开放接口鉴权密钥")
+    comfyui_base_url: str = Field(default="", description="可选外部 ComfyUI 微服务地址")
     enable_vlm_qa: bool = Field(default=True, description="是否开启 VLM 自动抽帧质检门禁")
     max_qa_retries: int = Field(default=1, description="质检未通过时单镜最大自动重试次数")
+    enable_best_of_n_keyframes: bool = Field(default=False, description="是否开启关键帧双候选 VLM 自动选优")
+    enable_content_hash_cache: bool = Field(default=True, description="是否开启镜头输入指纹增量缓存")
 
 
 class RuntimeModelConfigUpdate(BaseModel):
@@ -337,12 +369,19 @@ class RuntimeModelConfigUpdate(BaseModel):
     )
     gemini_api_key: str | None = Field(default=None, description="Google Gemini API Key")
     volc_api_key: str | None = Field(default=None, description="火山引擎 Ark API Key")
-    volc_seedance_endpoint: str | None = Field(default=None, description="火山引擎 Seedance 视频接入点 ID")
-    volc_seedream_endpoint: str | None = Field(default=None, description="火山引擎 Seedream 生图接入点 ID")
+    volc_seedance_endpoint: str | None = Field(default=None, description="火山引擎 Seedance 2.5 视频接入点 ID")
+    volc_seedance26_endpoint: str | None = Field(default=None, description="火山引擎 Seedance 2.6 长镜头接入点 ID")
+    volc_seedream_endpoint: str | None = Field(default=None, description="火山引擎 Seedream 4.5 生图接入点 ID")
+    volc_seedream55_endpoint: str | None = Field(default=None, description="火山引擎 Seedream 5.5 生图接入点 ID")
     kling_access_key: str | None = Field(default=None, description="可灵 API 访问令牌")
     kling_secret_key: str | None = Field(default=None, description="可灵 API 签名密钥")
+    openrouter_api_key: str | None = Field(default=None, description="OpenRouter 统一路由密钥")
+    open_api_key: str | None = Field(default=None, description="企业开放接口 X-VidForge-API-Key")
+    comfyui_base_url: str | None = Field(default=None, description="外部 ComfyUI 微服务地址")
     enable_vlm_qa: bool | None = Field(default=None, description="是否开启自动抽帧质检")
     max_qa_retries: int | None = Field(default=None, ge=0, le=3, description="质检最大重试次数")
+    enable_best_of_n_keyframes: bool | None = Field(default=None, description="是否开启关键帧双候选 VLM 选优")
+    enable_content_hash_cache: bool | None = Field(default=None, description="是否开启镜头指纹缓存")
 
 
 class TemplateConfigOverride(BaseModel):
@@ -465,6 +504,18 @@ class ComposeProjectRequest(BaseModel):
     )
     bgm_mood: str | None = Field(default=None, description="可选覆盖背景音乐氛围：none upbeat cinematic tech")
     use_tts_audio: bool = Field(default=True, description="是否在合成时优先混入真实配音音轨")
+    audio_mix_mode: AudioMixMode = Field(
+        default="mix",
+        description="音频轨道混音策略：mix 双轨混音保留原声与配音、tts_only 仅配音、native_only 仅保留原声",
+    )
+    subtitle_style: SubtitleStyle = Field(
+        default="karaoke_ass",
+        description="程序化字幕样式：karaoke_ass 字级高亮字幕、pill 胶囊字幕、cinema_bar 影院黑边字幕",
+    )
+    hud_theme: HudTheme = Field(
+        default="parts_shop",
+        description="交互画中画外壳主题：parts_shop 零件商店、gta_radar 游戏雷达、tech_spec 工业参数",
+    )
 
 
 class PolishScriptRequest(BaseModel):
@@ -523,3 +574,353 @@ class EnhancePromptResponse(BaseModel):
 
     enhanced_prompt: str = Field(description="润色扩写后的专业分镜创意指令")
     tips: list[str] = Field(default_factory=list, description="拍摄与镜头节奏建议要点")
+
+
+AgentToolName = Literal[
+    "analyze_assets",
+    "generate_images",
+    "generate_video",
+    "generate_voiceover",
+    "promote_to_studio",
+]
+AgentStepStatus = Literal["running", "completed", "failed"]
+
+
+class FlowDefaultSettings(BaseModel):
+    """对话制片空间默认引擎与输出规格设置，与工具调用自动联动。"""
+
+    image_provider_id: str = Field(default="local_image", description="默认图像生成引擎 ID")
+    image_aspect_ratio: AspectRatio = Field(default="16:9", description="默认出图画幅比例")
+    image_count: int = Field(default=2, ge=1, le=4, description="默认单次出图数量，范围 1 至 4")
+    video_provider_id: str = Field(default="local_studio", description="默认视频生成引擎 ID")
+    video_aspect_ratio: AspectRatio = Field(default="16:9", description="默认视频画幅比例")
+    video_duration_sec: int = Field(default=10, ge=4, le=15, description="默认单段视频时长，单位秒")
+    video_count: int = Field(default=1, ge=1, le=2, description="默认单次生成视频数量")
+    voice_id: str = Field(default="zh-CN-YunxiNeural", description="默认配音音色 ID")
+    deep_thinking: bool = Field(default=True, description="是否开启多模态深度思考规划")
+    best_of_n: bool = Field(default=False, description="是否开启多候选生图 VLM 智能选优")
+
+
+class FlowProjectMemory(BaseModel):
+    """项目级持久化视觉风格与主体结构记忆，跨轮次自动沿用保持一致性。"""
+
+    subject_name: str = Field(default="", description="当前锁定的核心主体名称")
+    visual_style: str = Field(default="", description="当前锁定的光影与渲染视觉风格")
+    extracted_specs: list[str] = Field(default_factory=list, description="从多图提取出的物理结构与细节不变量")
+    knowledge_notes: str = Field(default="", description="关联的企业知识库或产品说明补充信息")
+
+
+class AgentExecutionStep(BaseModel):
+    """对话制片 Agent 单次工具执行轨迹与中间产物。"""
+
+    id: str = Field(description="步骤唯一标识")
+    tool_name: AgentToolName = Field(description="调用的底层工具名称")
+    label: str = Field(description="步骤中文标题")
+    status: AgentStepStatus = Field(default="completed", description="步骤运行状态")
+    elapsed_sec: float = Field(default=0.0, description="本步运行时长，单位秒")
+    summary: str = Field(default="", description="本步执行简述或模型规划说明")
+    output_assets: list[AssetItem] = Field(default_factory=list, description="本步自动回写资产池的产物列表")
+    error_message: str | None = Field(default=None, description="失败时的可读错误提示")
+
+
+class FlowChatMessage(BaseModel):
+    """对话制片空间单条消息，承载用户输入或 Agent 多步骤工具执行交付物。"""
+
+    id: str = Field(description="消息唯一标识")
+    role: Literal["user", "assistant"] = Field(description="消息角色")
+    text: str = Field(description="消息正文内容")
+    attached_asset_ids: list[str] = Field(
+        default_factory=list, description="本条消息附加或引用的素材 ID 列表"
+    )
+    thinking_summary: str = Field(default="", description="深度思考规划摘要")
+    steps: list[AgentExecutionStep] = Field(default_factory=list, description="本轮执行的工具步骤列表")
+    highlights: list[str] = Field(default_factory=list, description="结构化交付要点清单")
+    follow_up_suggestions: list[str] = Field(default_factory=list, description="可一键触发的下一步创作建议")
+    total_elapsed_sec: float = Field(default=0.0, description="本轮累计运行耗时，单位秒")
+    generated_image_count: int = Field(default=0, description="本轮新生成图片数量")
+    generated_video_count: int = Field(default=0, description="本轮新生成视频数量")
+    generated_audio_count: int = Field(default=0, description="本轮新生成语音数量")
+    created_at: datetime = Field(description="消息创建时间")
+
+
+class FlowSession(BaseModel):
+    """Flow 模式独立对话创作项目，自带默认模型设定、跨轮记忆与自动回写媒体池。"""
+
+    id: str = Field(description="对话项目唯一标识")
+    title: str = Field(description="对话项目名称")
+    settings: FlowDefaultSettings = Field(
+        default_factory=FlowDefaultSettings, description="默认生图与视频引擎设置"
+    )
+    memory: FlowProjectMemory = Field(
+        default_factory=FlowProjectMemory, description="项目级视觉风格与结构记忆"
+    )
+    linked_project_id: str | None = Field(default=None, description="已转入四步制片台的项目 ID")
+    messages: list[FlowChatMessage] = Field(default_factory=list, description="完整对话与工具执行记录")
+    asset_count: int = Field(default=0, description="本项目关联沉淀的媒体资产数量")
+    created_at: datetime = Field(description="创建时间")
+    updated_at: datetime = Field(description="最后更新时间")
+
+
+class CreateFlowSessionRequest(BaseModel):
+    """新建对话制片项目的请求体。"""
+
+    title: str | None = Field(default=None, description="可选项目名称，留空自动按当前时间命名")
+    knowledge_notes: str = Field(default="", description="可选预置的产品说明或知识库要点")
+    settings: FlowDefaultSettings | None = Field(default=None, description="可选自定义默认引擎设置")
+
+
+class UpdateFlowSettingsRequest(BaseModel):
+    """局部更新对话项目默认引擎与参数设置的请求体。"""
+
+    title: str | None = Field(default=None, description="更新项目名称")
+    image_provider_id: str | None = Field(default=None, description="默认生图引擎 ID")
+    image_aspect_ratio: AspectRatio | None = Field(default=None, description="默认出图画幅比例")
+    image_count: int | None = Field(default=None, ge=1, le=4, description="默认单次出图数量")
+    video_provider_id: str | None = Field(default=None, description="默认视频引擎 ID")
+    video_aspect_ratio: AspectRatio | None = Field(default=None, description="默认视频画幅比例")
+    video_duration_sec: int | None = Field(default=None, ge=4, le=15, description="默认视频时长")
+    video_count: int | None = Field(default=None, ge=1, le=2, description="默认单次生成视频数量")
+    voice_id: str | None = Field(default=None, description="默认配音音色 ID")
+    deep_thinking: bool | None = Field(default=None, description="是否启用深度思考规划")
+    best_of_n: bool | None = Field(default=None, description="是否开启生图多候选智能选优")
+    knowledge_notes: str | None = Field(default=None, description="更新关联知识库补充说明")
+
+
+class SendFlowMessageRequest(BaseModel):
+    """向对话制片 Agent 发送创作指令与参考媒体的请求体。"""
+
+    text: str = Field(min_length=1, description="自然语言创作目标或迭代微调要求")
+    attached_asset_ids: list[str] = Field(
+        default_factory=list,
+        description="本次附带上传或通过媒体库 @ 引用的资产 ID 列表",
+    )
+    deep_thinking: bool | None = Field(default=None, description="可选单轮覆盖深度思考开关")
+
+
+class PromoteFlowSessionRequest(BaseModel):
+    """将对话项目沉淀的资产一键推送至四步制片工作台的请求体。"""
+
+    title: str | None = Field(default=None, description="可选目标制片项目名称")
+    language: str = Field(default="中文", description="目标字幕与配音语种")
+    variant_count: int = Field(default=3, ge=1, le=10, description="预设去重变体数量")
+
+
+class RenameAssetGroupRequest(BaseModel):
+    """批量重命名资产库项目分组名称的请求体。"""
+
+    old_name: str = Field(min_length=1, description="原项目分组名称")
+    new_name: str = Field(min_length=1, description="新项目分组名称")
+
+
+class GenerateStudioImagesRequest(BaseModel):
+    """图片工坊批量生成商业主图或风格场景图的请求体。"""
+
+    prompt: str = Field(min_length=1, description="画面描述或拍摄需求")
+    style_preset: str = Field(default="", description="可选商业摄影风格配方标识")
+    image_provider_id: str = Field(default="local_image", description="目标生图引擎 ID")
+    aspect_ratio: AspectRatio = Field(default="1:1", description="输出画幅比例")
+    count: int = Field(default=2, ge=1, le=4, description="单次出图数量，范围 1 至 4")
+    reference_asset_ids: list[str] = Field(default_factory=list, description="参考产品图素材 ID 列表")
+    project_group: str = Field(default="图片创作", description="产物自动归档的目标项目文件夹名称")
+
+
+class StudioImageBatchResponse(BaseModel):
+    """图片工坊批量出图返回体。"""
+
+    style_preset: str = Field(default="", description="本次使用的风格配方标识")
+    elapsed_sec: float = Field(default=0.0, description="本次生成耗时，单位秒")
+    assets: list[AssetItem] = Field(default_factory=list, description="已入库的新生成图片资产列表")
+
+
+class CarouselSlideOutput(BaseModel):
+    """多页轮播图文中的单页成图与排版文案。"""
+
+    index: int = Field(description="页码，从 1 开始")
+    role: str = Field(description="页面叙事定位，例如 封面钩子、痛点拆解、核心卖点、收口引导")
+    headline: str = Field(description="该页主标题")
+    body: str = Field(description="该页补充正文要点")
+    prompt: str = Field(description="生成该页底图使用的视觉提示词")
+    image_url: str = Field(description="该页成图静态访问路径")
+    asset_id: str = Field(description="已自动归档至资产库的素材 ID")
+
+
+class GenerateCarouselRequest(BaseModel):
+    """多页图文创作请求体，自动策划多页结构并并发生成排版成图。"""
+
+    topic: str = Field(min_length=1, description="图文主题、核心卖点或推广目标")
+    template_id: str = Field(default="pain_solution", description="多页结构模板标识")
+    page_count: int = Field(default=5, ge=3, le=9, description="生成页数，范围 3 至 9 页")
+    aspect_ratio: AspectRatio = Field(default="1:1", description="每页画幅比例")
+    language: str = Field(default="中文", description="标题与社媒文案语种")
+    image_provider_id: str = Field(default="local_image", description="底图生成引擎 ID")
+    reference_asset_ids: list[str] = Field(default_factory=list, description="参考产品图素材 ID 列表")
+    project_group: str = Field(default="图文创作", description="自动归档的目标项目名称")
+    overlay_text: bool = Field(default=True, description="是否通过代码层叠加高清无乱码标题排版")
+
+
+class CarouselDeckResponse(BaseModel):
+    """完整多页图文创作交付结果。"""
+
+    title: str = Field(description="图文合集标题")
+    template_id: str = Field(description="使用的结构模板标识")
+    caption: str = Field(description="配套社媒发布正文文案")
+    hashtags: list[str] = Field(default_factory=list, description="推荐社媒话题标签")
+    elapsed_sec: float = Field(default=0.0, description="整套图文生成耗时，单位秒")
+    slides: list[CarouselSlideOutput] = Field(default_factory=list, description="按页序排列的图文列表")
+
+
+class RedrawCarouselSlideRequest(BaseModel):
+    """单页图文重绘与改字请求体。"""
+
+    index: int = Field(ge=1, le=9, description="待重绘页码")
+    total_pages: int = Field(ge=3, le=9, description="合集总页数")
+    role: str = Field(default="核心卖点", description="页面定位")
+    headline: str = Field(min_length=1, description="主标题文本")
+    body: str = Field(default="", description="补充说明文本")
+    prompt: str = Field(min_length=1, description="底图画面描述")
+    aspect_ratio: AspectRatio = Field(default="1:1", description="画幅比例")
+    image_provider_id: str = Field(default="local_image", description="生图引擎 ID")
+    reference_asset_ids: list[str] = Field(default_factory=list, description="参考图素材 ID 列表")
+    project_group: str = Field(default="图文创作", description="归档项目名称")
+    overlay_text: bool = Field(default=True, description="是否叠加高清标题排版")
+
+
+class ProviderJobRecord(BaseModel):
+    """计费模型任务账本与内容指纹缓存记录。"""
+
+    id: str = Field(description="账本记录唯一标识")
+    project_id: str = Field(default="", description="所属项目 ID")
+    shot_id: str = Field(default="", description="所属镜头 ID")
+    provider_id: str = Field(description="执行引擎 ID")
+    kind: Literal["video", "image"] = Field(default="video", description="任务类型")
+    external_job_id: str = Field(default="", description="远端云端模型任务 ID")
+    status: ProviderJobStatus = Field(default="submitting", description="当前账本状态")
+    input_hash: str = Field(default="", description="输入内容 SHA-256 指纹")
+    output_url: str = Field(default="", description="产物访问地址")
+    output_path: str = Field(default="", description="产物本地路径")
+    duration_sec: float = Field(default=0.0, description="产物时长")
+    cost_cny: float = Field(default=0.0, description="记录成本，单位元")
+    is_draft: bool = Field(default=False, description="是否为 480p 预演草稿任务")
+    error_message: str = Field(default="", description="异常或失败原因")
+    request_snapshot: dict[str, object] = Field(default_factory=dict, description="用于断点续查的入参快照")
+    created_at: datetime = Field(description="创建时间")
+    updated_at: datetime = Field(description="更新时间")
+
+
+class PromoteDraftShotRequest(BaseModel):
+    """将已确认的 480p Draft 镜头升格渲染为 1080p 或 4K 成片的请求体。"""
+
+    resolution: Literal["1080p", "4k"] = Field(default="1080p", description="目标升格清晰度")
+
+
+class OpenVideoJobRequest(BaseModel):
+    """企业开放接口：提交全自动端到端视频生产与矩阵变体任务。"""
+
+    title: str = Field(min_length=1, description="任务名称")
+    brief: str = Field(min_length=1, description="创作简报与推广目标")
+    knowledge_points: list[str] = Field(default_factory=list, description="来自企业知识库的核心产品参数与卖点")
+    template_id: str = Field(default="hook_mix", description="目标视频母版标识")
+    provider_id: str | None = Field(default=None, description="可选视频引擎 ID，留空使用后台默认引擎")
+    image_provider_id: str | None = Field(default=None, description="可选生图引擎 ID，留空使用后台默认引擎")
+    aspect_ratio: AspectRatio = Field(default="9:16", description="输出画幅比例")
+    language: str = Field(default="中文", description="口播与字幕语种")
+    target_duration_sec: int = Field(default=30, ge=8, le=300, description="目标成片时长，单位秒")
+    variant_count: int = Field(default=3, ge=1, le=10, description="矩阵去重变体数量")
+    asset_ids: list[str] = Field(default_factory=list, description="已入库的企业产品素材 ID 列表")
+    subtitle_style: SubtitleStyle = Field(default="karaoke_ass", description="字幕渲染样式")
+    hud_theme: HudTheme = Field(default="parts_shop", description="交互画中画外壳主题")
+    webhook_url: str = Field(default="", description="任务完成后接收 HMAC-SHA256 签名回调的 Webhook 地址")
+    webhook_secret: str = Field(default="", description="可选 Webhook 签名密钥")
+
+
+class OpenImageJobRequest(BaseModel):
+    """企业开放接口：批量生成商业主图或透明底商品图。"""
+
+    prompt: str = Field(min_length=1, description="生图需求描述")
+    style_preset: str = Field(default="", description="可选商业摄影风格标识")
+    image_provider_id: str | None = Field(default=None, description="可选生图引擎 ID")
+    aspect_ratio: AspectRatio = Field(default="1:1", description="输出画幅比例")
+    count: int = Field(default=2, ge=1, le=4, description="出图张数")
+    reference_asset_ids: list[str] = Field(default_factory=list, description="参考产品图 ID 列表")
+    project_group: str = Field(default="开放接口图片", description="归档项目名称")
+    transparent_background: bool = Field(default=False, description="是否请求透明底 PNG 输出")
+    best_of_n: bool = Field(default=False, description="是否开启双候选 VLM 智能选优")
+
+
+class OpenCarouselJobRequest(BaseModel):
+    """企业开放接口：一键生成多页社媒轮播图文与发布文案。"""
+
+    topic: str = Field(min_length=1, description="图文主题与核心卖点")
+    template_id: str = Field(default="pain_solution", description="图文结构模板标识")
+    page_count: int = Field(default=5, ge=3, le=9, description="总页数")
+    aspect_ratio: AspectRatio = Field(default="1:1", description="画幅比例")
+    language: str = Field(default="中文", description="语种")
+    image_provider_id: str | None = Field(default=None, description="底图生图引擎 ID")
+    reference_asset_ids: list[str] = Field(default_factory=list, description="参考产品图 ID 列表")
+    project_group: str = Field(default="开放接口图文", description="归档项目名称")
+    overlay_text: bool = Field(default=True, description="是否叠加程序化无乱码文字排版")
+
+
+class OpenApiJobRecord(BaseModel):
+    """企业开放接口任务状态与交付包。"""
+
+    id: str = Field(description="开放接口任务唯一标识")
+    job_type: Literal["video", "images", "carousel"] = Field(description="任务类型")
+    project_id: str | None = Field(default=None, description="关联内部制片项目 ID")
+    status: Literal["queued", "running", "completed", "failed"] = Field(description="执行状态")
+    webhook_url: str = Field(default="", description="配置的回调地址")
+    webhook_status: Literal["none", "pending", "delivered", "failed"] = Field(
+        default="none", description="Webhook 投递状态"
+    )
+    webhook_attempts: int = Field(default=0, description="Webhook 已尝试次数")
+    webhook_last_status_code: int | None = Field(default=None, description="最近一次 Webhook 响应码")
+    result: dict[str, object] = Field(default_factory=dict, description="标准交付包内容")
+    error_message: str = Field(default="", description="失败原因")
+    created_at: datetime = Field(description="创建时间")
+    updated_at: datetime = Field(description="更新时间")
+
+
+class OpenCapabilitiesResponse(BaseModel):
+    """面向外部 Agent 与业务平台的能力发现清单。"""
+
+    version: str = Field(default="1.0", description="协议版本")
+    templates: list[TemplateMeta] = Field(default_factory=list, description="已上架视频母版列表")
+    video_providers: list[ProviderMeta] = Field(default_factory=list, description="已启用视频引擎列表")
+    image_providers: list[ImageProviderMeta] = Field(default_factory=list, description="已启用生图引擎列表")
+    voices: list[VoiceMeta] = Field(default_factory=list, description="可用多语配音音色")
+    subtitle_styles: list[str] = Field(default_factory=lambda: ["karaoke_ass", "pill", "cinema_bar"])
+    hud_themes: list[str] = Field(default_factory=lambda: ["parts_shop", "gta_radar", "tech_spec"])
+    comfyui_available: bool = Field(default=False, description="外部 ComfyUI 特种节点微服务是否在线")
+
+
+class ComfyUiStatusResponse(BaseModel):
+    """外部独立 ComfyUI 微服务连通性与能力状态（GPL-3.0 协议 HTTP 隔离）。"""
+
+    configured: bool = Field(description="后台是否已配置 ComfyUI 服务地址")
+    reachable: bool = Field(description="服务当前是否可连通")
+    base_url: str = Field(default="", description="服务地址")
+    supported_workflows: list[str] = Field(
+        default_factory=lambda: ["remove_background", "depth_control_render", "image_to_3d_turntable"]
+    )
+    detail: str = Field(default="", description="连通性诊断信息")
+
+
+class ComfyUiTaskRequest(BaseModel):
+    """向外部独立 ComfyUI 微服务提交特种图像或 3D 预处理工作流的请求体。"""
+
+    workflow_type: Literal["remove_background", "depth_control_render", "image_to_3d_turntable"] = Field(
+        description="特种工作流类型"
+    )
+    source_asset_id: str = Field(min_length=1, description="资产库源素材 ID")
+    prompt: str = Field(default="", description="可选补充视觉描述提示词")
+    project_group: str = Field(default="特种增强产物", description="输出自动回写目标项目名称")
+
+
+class ComfyUiTaskResult(BaseModel):
+    """外部 ComfyUI 特种工作流执行结果。"""
+
+    workflow_type: str = Field(description="执行的工作流类型")
+    prompt_id: str = Field(default="", description="ComfyUI 队列任务 ID")
+    mode: Literal["comfyui_remote", "local_fallback"] = Field(description="实际执行模式")
+    output_asset: AssetItem = Field(description="自动回写资产库的产物记录")
+    note: str = Field(default="", description="执行结果说明")

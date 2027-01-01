@@ -27,9 +27,14 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     volc_api_key: str = ""
     volc_seedance_endpoint: str = ""
+    volc_seedance26_endpoint: str = ""
     volc_seedream_endpoint: str = ""
+    volc_seedream55_endpoint: str = ""
     kling_access_key: str = ""
     kling_secret_key: str = ""
+    openrouter_api_key: str = ""
+    open_api_key: str = ""
+    comfyui_base_url: str = ""
 
     @property
     def storage_path(self) -> Path:

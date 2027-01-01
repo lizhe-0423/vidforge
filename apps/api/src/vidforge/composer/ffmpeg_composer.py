@@ -66,9 +66,53 @@ class BaseFFmpegComposer(VideoComposer):
                 f"scale={width}:{height}:force_original_aspect_ratio=increase,"
                 f"crop={width}:{height},fps=30,format=yuv420p"
             )
-            has_tts = ctx.use_tts_audio and bool(shot.audio_path) and Path(shot.audio_path or "").exists()
+            has_tts = (
+                ctx.use_tts_audio
+                and ctx.audio_mix_mode != "native_only"
+                and bool(shot.audio_path)
+                and Path(shot.audio_path or "").exists()
+            )
             has_audio = await self._has_audio_stream(Path(shot.video_path))
-            if has_tts and shot.audio_path:
+            if has_tts and shot.audio_path and has_audio and ctx.audio_mix_mode == "mix":
+                # 双轨混音：保留视频原生 ASMR 与环境机械音效，同时清晰叠加配音人声
+                cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(shot.video_path),
+                    "-i",
+                    str(shot.audio_path),
+                    "-t",
+                    f"{shot.duration_sec:.2f}",
+                    "-vf",
+                    vf,
+                    "-filter_complex",
+                    (
+                        "[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.62[orig];"
+                        "[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad,volume=1.12[tts];"
+                        "[orig][tts]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+                    ),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "[aout]",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-r",
+                    "30",
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    str(norm_path),
+                ]
+            elif has_tts and shot.audio_path:
                 cmd = [
                     "ffmpeg",
                     "-y",

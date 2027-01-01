@@ -18,13 +18,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import vidforge.providers  # noqa: F401
 import vidforge.strategies  # noqa: F401
 import vidforge.templates  # noqa: F401
+from vidforge.agent.consistency import BestImageSelector, ReferenceImageSelector
+from vidforge.agent.flow_agent import FlowDirectorAgent
 from vidforge.composer.base import RenderContext
 from vidforge.composer.ffmpeg_composer import BaseFFmpegComposer, extract_last_frame
+from vidforge.composer.graphics import render_carousel_slide_card
 from vidforge.core.events import event_bus
 from vidforge.core.storage import MediaStorage
 from vidforge.db.repository import (
     AssetRepository,
+    FlowSessionRepository,
+    OpenApiJobRepository,
     ProjectRepository,
+    ProviderJobRepository,
     RecipeRepository,
     RuntimeConfigRepository,
 )
@@ -33,34 +39,56 @@ from vidforge.decorators.provider_decorators import build_provider_chain
 from vidforge.domain.schemas import (
     AddShotRequest,
     AssetItem,
+    CarouselDeckResponse,
+    CarouselSlideOutput,
+    ComfyUiStatusResponse,
+    ComfyUiTaskRequest,
+    ComfyUiTaskResult,
     ComposeProjectRequest,
     ComposeResult,
+    CreateFlowSessionRequest,
     CreateProjectRequest,
     DictionaryConfig,
     EnhancePromptRequest,
     EnhancePromptResponse,
+    FlowChatMessage,
+    FlowDefaultSettings,
+    FlowProjectMemory,
+    FlowSession,
+    GenerateCarouselRequest,
+    GenerateStudioImagesRequest,
     GenerateTtsRequest,
     ImageProviderMeta,
     MetricsOverview,
+    OpenApiJobRecord,
     PolishScriptRequest,
+    PromoteDraftShotRequest,
+    PromoteFlowSessionRequest,
+    ProviderJobRecord,
     ProviderMeta,
     ProviderTestResult,
+    RedrawCarouselSlideRequest,
     RedrawKeyframeRequest,
     RedrawShotRequest,
     RuntimeModelConfig,
     RuntimeModelConfigUpdate,
+    SendFlowMessageRequest,
     ShotSourceType,
     ShotSpec,
+    Storyboard,
     StrategyMeta,
+    StudioImageBatchResponse,
     TemplateConfigOverride,
     TemplateMeta,
+    UpdateFlowSettingsRequest,
     UpdateScriptRequest,
     UpdateShotRequest,
     VideoProject,
     ViralRecipe,
     VoiceMeta,
 )
-from vidforge.providers.base import ProviderRegistry
+from vidforge.providers.base import ProviderRegistry, VideoGenerationRequest
+from vidforge.providers.comfyui_worker import ComfyUIWorkerClient
 from vidforge.providers.gemini_director import (
     GeminiDirectorProvider,
     build_initial_script_from_storyboard,
@@ -69,6 +97,11 @@ from vidforge.providers.gemini_director import (
 from vidforge.providers.image_base import ImageProviderRegistry, KeyframeRequest
 from vidforge.providers.tts_base import TtsProviderRegistry, TtsRequest
 from vidforge.strategies.base import ShotExecutionContext, StrategyRegistry
+from vidforge.studio.creative_tools import (
+    IMAGE_STYLE_PRESETS,
+    compile_studio_image_prompt,
+    plan_carousel_slides,
+)
 from vidforge.templates.base import TemplateRegistry
 from vidforge.workflows.execution import _resolve_ref_paths, execution_engine
 
@@ -89,7 +122,10 @@ class VideoForgeFacade:
         self.assets_repo = AssetRepository(session)
         self.recipes_repo = RecipeRepository(session)
         self.projects_repo = ProjectRepository(session)
+        self.flow_repo = FlowSessionRepository(session)
         self.config_repo = RuntimeConfigRepository(session)
+        self.provider_jobs_repo = ProviderJobRepository(session)
+        self.open_jobs_repo = OpenApiJobRepository(session)
 
     async def list_templates(self, *, include_disabled: bool = False) -> list[TemplateMeta]:
         overrides = await self.config_repo.get_template_overrides()
@@ -163,15 +199,22 @@ class VideoForgeFacade:
             enabled_provider_ids=list(raw.get("enabled_provider_ids") or ["local_studio"]),
             default_image_provider_id=str(raw.get("default_image_provider_id") or "local_image"),
             enabled_image_provider_ids=list(
-                raw.get("enabled_image_provider_ids") or ["local_image", "nano_banana", "seedream_45"]
+                raw.get("enabled_image_provider_ids") or ["local_image", "nano_banana_3", "seedream_55"]
             ),
             gemini_api_key_set=bool(str(raw.get("gemini_api_key") or "").strip()),
             volc_api_key_set=bool(str(raw.get("volc_api_key") or "").strip()),
             volc_seedance_endpoint=str(raw.get("volc_seedance_endpoint") or ""),
+            volc_seedance26_endpoint=str(raw.get("volc_seedance26_endpoint") or ""),
             volc_seedream_endpoint=str(raw.get("volc_seedream_endpoint") or ""),
+            volc_seedream55_endpoint=str(raw.get("volc_seedream55_endpoint") or ""),
             kling_access_key_set=bool(str(raw.get("kling_access_key") or "").strip()),
+            openrouter_api_key_set=bool(str(raw.get("openrouter_api_key") or "").strip()),
+            open_api_key_set=bool(str(raw.get("open_api_key") or "").strip()),
+            comfyui_base_url=str(raw.get("comfyui_base_url") or ""),
             enable_vlm_qa=bool(raw.get("enable_vlm_qa", True)),
             max_qa_retries=int(raw.get("max_qa_retries", 1)),
+            enable_best_of_n_keyframes=bool(raw.get("enable_best_of_n_keyframes", False)),
+            enable_content_hash_cache=bool(raw.get("enable_content_hash_cache", True)),
         )
 
     async def update_runtime_config(self, payload: RuntimeModelConfigUpdate) -> RuntimeModelConfig:
@@ -186,8 +229,11 @@ class VideoForgeFacade:
         saved = await self.config_repo.save_dictionaries(payload.model_dump())
         return DictionaryConfig.model_validate(saved)
 
-    async def list_assets(self) -> list[AssetItem]:
-        return await self.assets_repo.list_all()
+    async def list_assets(self, *, session_id: str | None = None) -> list[AssetItem]:
+        items = await self.assets_repo.list_all()
+        if session_id:
+            return [item for item in items if item.metadata.get("session_id") == session_id]
+        return items
 
     async def register_asset(
         self,
@@ -199,8 +245,16 @@ class VideoForgeFacade:
         file_path: Path,
         file_url: str,
         category: str = "",
+        duration_sec: float = 0.0,
+        session_id: str = "",
+        metadata: dict[str, str | int | float | bool] | None = None,
     ) -> AssetItem:
         clean_handle = tag_handle if tag_handle.startswith("@") else f"@{tag_handle}"
+        merged_meta: dict[str, str | int | float | bool] = dict(metadata or {})
+        if category:
+            merged_meta["category"] = category
+        if session_id:
+            merged_meta["session_id"] = session_id
         item = AssetItem(
             id=f"ast_{uuid.uuid4().hex[:10]}",
             group_name=group_name,
@@ -209,13 +263,17 @@ class VideoForgeFacade:
             kind=kind,  # type: ignore[arg-type]
             file_url=file_url,
             file_path=str(file_path),
-            metadata={"category": category} if category else {},
+            duration_sec=duration_sec,
+            metadata=merged_meta,
             created_at=datetime.now(UTC),
         )
         return await self.assets_repo.create(item)
 
     async def delete_asset(self, asset_id: str) -> bool:
         return await self.assets_repo.delete(asset_id)
+
+    async def rename_asset_group(self, old_name: str, new_name: str) -> int:
+        return await self.assets_repo.rename_group(old_name.strip(), new_name.strip())
 
     async def analyze_reference_video(
         self,
@@ -763,6 +821,8 @@ class VideoForgeFacade:
             director=director,
             enable_vlm_qa=bool(creds.get("enable_vlm_qa", True)),
             max_qa_retries=int(creds.get("max_qa_retries", 1)),
+            enable_ledger=True,
+            enable_cache=False,
         )
         started = time.perf_counter()
         strategy = StrategyRegistry.create(target.strategy_id)
@@ -775,6 +835,7 @@ class VideoForgeFacade:
                 provider=provider,
                 assets_by_id={a.id: a for a in assets},
                 first_frame_override=first_frame_override,
+                project_id=project.id,
             )
         )
         target.video_path = str(res.video_path)
@@ -785,6 +846,9 @@ class VideoForgeFacade:
         target.qa = res.qa
         target.status = "ready"
         target.error_message = None
+        if res.external_job_id:
+            target.external_job_id = res.external_job_id
+        target.is_draft = res.is_draft
 
         project.total_cost_cny = round(sum(s.cost_cny for s in shots), 2)
         project.total_elapsed_sec = round(project.total_elapsed_sec + (time.perf_counter() - started), 1)
@@ -825,6 +889,9 @@ class VideoForgeFacade:
             enable_hud_shell=enable_hud,
             bgm_mood=project.bgm_mood,
             use_tts_audio=req.use_tts_audio,
+            audio_mix_mode=req.audio_mix_mode,
+            subtitle_style=req.subtitle_style,
+            hud_theme=req.hud_theme,
         )
         artifact = await composer.render(render_ctx)
         elapsed = round(time.perf_counter() - started, 2)
@@ -888,3 +955,676 @@ class VideoForgeFacade:
 
     async def get_metrics(self) -> MetricsOverview:
         return await self.projects_repo.metrics()
+
+    # ------------------------------------------------------------------
+    # Flow 模式对话制片 Agent 与统一项目媒体空间用例
+    # ------------------------------------------------------------------
+
+    async def list_flow_sessions(self) -> list[FlowSession]:
+        sessions = await self.flow_repo.list_all()
+        all_assets = await self.assets_repo.list_all()
+        counts: dict[str, int] = {}
+        for asset in all_assets:
+            sid = str(asset.metadata.get("session_id") or "")
+            if sid:
+                counts[sid] = counts.get(sid, 0) + 1
+        return [s.model_copy(update={"asset_count": counts.get(s.id, 0)}) for s in sessions]
+
+    async def get_flow_session(self, session_id: str) -> FlowSession | None:
+        session = await self.flow_repo.get(session_id)
+        if session is None:
+            return None
+        session_assets = await self.list_assets(session_id=session_id)
+        return session.model_copy(update={"asset_count": len(session_assets)})
+
+    async def create_flow_session(self, req: CreateFlowSessionRequest) -> FlowSession:
+        creds = await self.config_repo.get_raw()
+        now = datetime.now(UTC)
+        default_title = (
+            req.title.strip() if req.title and req.title.strip() else now.strftime("%m月%d日 %H:%M")
+        )
+
+        if req.settings is not None:
+            settings = req.settings
+        else:
+            default_img = str(creds.get("default_image_provider_id") or "local_image")
+            default_vid = str(creds.get("default_provider_id") or "local_studio")
+            settings = FlowDefaultSettings(
+                image_provider_id=default_img,
+                video_provider_id=default_vid,
+            )
+
+        session = FlowSession(
+            id=f"flw_{uuid.uuid4().hex[:10]}",
+            title=default_title,
+            settings=settings,
+            memory=FlowProjectMemory(knowledge_notes=req.knowledge_notes.strip()),
+            messages=[],
+            asset_count=0,
+            created_at=now,
+            updated_at=now,
+        )
+        return await self.flow_repo.save(session)
+
+    async def update_flow_settings(
+        self,
+        session_id: str,
+        req: UpdateFlowSettingsRequest,
+    ) -> FlowSession:
+        session = await self.flow_repo.get(session_id)
+        if session is None:
+            raise ValueError(f"对话项目不存在: {session_id}")
+
+        if req.title is not None and req.title.strip():
+            session.title = req.title.strip()
+        if req.knowledge_notes is not None:
+            session.memory.knowledge_notes = req.knowledge_notes.strip()
+
+        settings_patch = req.model_dump(
+            include={
+                "image_provider_id",
+                "image_aspect_ratio",
+                "image_count",
+                "video_provider_id",
+                "video_aspect_ratio",
+                "video_duration_sec",
+                "video_count",
+                "voice_id",
+                "deep_thinking",
+                "best_of_n",
+            },
+            exclude_none=True,
+        )
+        if settings_patch:
+            session.settings = session.settings.model_copy(update=settings_patch)
+
+        saved = await self.flow_repo.save(session)
+        session_assets = await self.list_assets(session_id=session_id)
+        return saved.model_copy(update={"asset_count": len(session_assets)})
+
+    async def delete_flow_session(self, session_id: str) -> bool:
+        return await self.flow_repo.delete(session_id)
+
+    async def send_flow_message(
+        self,
+        session_id: str,
+        req: SendFlowMessageRequest,
+        *,
+        on_event=None,
+    ) -> tuple[FlowSession, FlowChatMessage]:
+        """执行一轮 Flow 对话制片任务，实时产出多视角图、视频与语音并自动回写资产池。"""
+
+        session = await self.flow_repo.get(session_id)
+        if session is None:
+            raise ValueError(f"对话项目不存在: {session_id}")
+
+        all_assets = await self.assets_repo.list_all()
+        assets_by_id = {a.id: a for a in all_assets}
+        session_assets = [a for a in all_assets if a.metadata.get("session_id") == session_id]
+
+        # 合并显式附带的资产 ID 以及在输入文本中通过 @ 引用的资产
+        attached_ids = list(dict.fromkeys(req.attached_asset_ids))
+        for asset in all_assets:
+            if asset.tag_handle and asset.tag_handle in req.text and asset.id not in attached_ids:
+                attached_ids.append(asset.id)
+        attached_assets = [assets_by_id[aid] for aid in attached_ids if aid in assets_by_id]
+
+        creds = await self.config_repo.get_raw()
+        agent = FlowDirectorAgent(
+            storage=self.storage,
+            credentials=creds,
+            register_asset=self.register_asset,
+        )
+        user_msg, assistant_msg = await agent.run_turn(
+            session=session,
+            user_text=req.text,
+            attached_assets=attached_assets,
+            session_assets=session_assets,
+            deep_thinking=req.deep_thinking,
+            on_event=on_event,
+        )
+
+        # 首轮消息自动提炼更具辨识度的项目标题
+        if not session.messages and session.memory.subject_name:
+            session.title = f"{session.memory.subject_name} 创作空间"[:40]
+        elif not session.messages:
+            session.title = req.text.strip()[:22]
+
+        session.messages.extend([user_msg, assistant_msg])
+        saved = await self.flow_repo.save(session)
+        latest_assets = await self.list_assets(session_id=session_id)
+        saved = saved.model_copy(update={"asset_count": len(latest_assets)})
+        return saved, assistant_msg
+
+    async def promote_flow_session_to_project(
+        self,
+        session_id: str,
+        req: PromoteFlowSessionRequest,
+    ) -> VideoProject:
+        """将对话创作中沉淀的图视资产一键转入四步制片工作台，进入精剪字幕与矩阵裂变。"""
+
+        session = await self.flow_repo.get(session_id)
+        if session is None:
+            raise ValueError(f"对话项目不存在: {session_id}")
+
+        session_assets = list(reversed(await self.list_assets(session_id=session_id)))
+        gen_videos = [a for a in session_assets if a.kind == "generated_video"]
+        gen_images = [a for a in session_assets if a.kind == "generated_image"]
+        gen_audios = [a for a in session_assets if a.kind == "generated_audio"]
+        uploaded_images = [a for a in session_assets if a.kind == "product_image"]
+
+        if not gen_videos and not gen_images:
+            raise ValueError("当前对话项目尚未生成任何图片或视频资产，请先通过对话生成内容")
+
+        now = datetime.now(UTC)
+        shots: list[ShotSpec] = []
+        ref_ids = [a.id for a in (gen_images or uploaded_images)[:3]]
+
+        if gen_videos:
+            for idx, vid in enumerate(gen_videos, start=1):
+                matched_img = (
+                    gen_images[idx - 1]
+                    if idx - 1 < len(gen_images)
+                    else (gen_images[0] if gen_images else None)
+                )
+                matched_audio = (
+                    gen_audios[idx - 1]
+                    if idx - 1 < len(gen_audios)
+                    else (gen_audios[0] if idx == 1 and gen_audios else None)
+                )
+                dur = max(2.0, min(15.0, float(vid.duration_sec or session.settings.video_duration_sec)))
+                shots.append(
+                    ShotSpec(
+                        id=f"shot_{idx}_{uuid.uuid4().hex[:6]}",
+                        index=idx,
+                        act="展示" if idx == 1 else "深化",
+                        title=vid.title[:28],
+                        role="对话直出镜头",
+                        source_type="ai_i2v",
+                        strategy_id="reference_i2v",
+                        duration_sec=dur,
+                        prompt=f"Promoted from Flow session: {vid.title}",
+                        narration=session.memory.knowledge_notes[:80] or vid.title,
+                        subtitle_text=vid.title[:22],
+                        reference_image_ids=ref_ids,
+                        keyframe_status="ready" if matched_img else "idle",
+                        keyframe_version=1 if matched_img else 0,
+                        keyframe_url=matched_img.file_url if matched_img else None,
+                        keyframe_path=matched_img.file_path if matched_img else None,
+                        audio_url=matched_audio.file_url if matched_audio else None,
+                        audio_path=matched_audio.file_path if matched_audio else None,
+                        voice_id=session.settings.voice_id if matched_audio else None,
+                        status="ready",
+                        version=1,
+                        video_url=vid.file_url,
+                        video_path=vid.file_path,
+                        provider_id=str(
+                            vid.metadata.get("provider_id") or session.settings.video_provider_id
+                        ),
+                    )
+                )
+        else:
+            for idx, img in enumerate(gen_images, start=1):
+                dur = max(4.0, min(10.0, float(session.settings.video_duration_sec)))
+                shots.append(
+                    ShotSpec(
+                        id=f"shot_{idx}_{uuid.uuid4().hex[:6]}",
+                        index=idx,
+                        act="展示",
+                        title=img.title[:28],
+                        role="建模首帧",
+                        source_type="ai_i2v",
+                        strategy_id="reference_i2v",
+                        duration_sec=dur,
+                        prompt=f"Animate locked studio render {img.title} with smooth commercial camera orbit",
+                        narration=img.title,
+                        subtitle_text=img.title[:22],
+                        reference_image_ids=[img.id],
+                        keyframe_status="ready",
+                        keyframe_version=1,
+                        keyframe_url=img.file_url,
+                        keyframe_path=img.file_path,
+                        status="planned",
+                        version=1,
+                    )
+                )
+
+        total_dur = round(sum(s.duration_sec for s in shots), 1)
+        aspect = session.settings.video_aspect_ratio
+        storyboard = Storyboard(
+            template_id="hook_mix",
+            aspect_ratio=aspect,
+            language=req.language,
+            target_duration_sec=max(8, min(300, int(round(total_dur)))),
+            total_duration_sec=total_dur,
+            shots=shots,
+        )
+        proj_title = req.title.strip() if req.title and req.title.strip() else f"{session.title} · 精剪成片"
+        brief_text = session.memory.knowledge_notes or (
+            session.messages[0].text if session.messages else session.title
+        )
+        script_draft = build_initial_script_from_storyboard(
+            title=proj_title,
+            brief=brief_text,
+            storyboard=storyboard,
+        )
+        project = VideoProject(
+            id=f"prj_{uuid.uuid4().hex[:10]}",
+            title=proj_title,
+            brief=brief_text,
+            template_id="hook_mix",
+            provider_id=session.settings.video_provider_id,
+            image_provider_id=session.settings.image_provider_id,
+            aspect_ratio=aspect,
+            language=req.language,
+            voice_id=session.settings.voice_id,
+            bgm_mood="none",
+            target_duration_sec=storyboard.target_duration_sec,
+            variant_count=req.variant_count,
+            asset_ids=[a.id for a in session_assets],
+            status="ready" if gen_videos else "keyframes_ready",
+            script_draft=script_draft,
+            storyboard=storyboard,
+            created_at=now,
+            updated_at=now,
+        )
+        saved_proj = await self.projects_repo.save(project)
+        session.linked_project_id = saved_proj.id
+        await self.flow_repo.save(session)
+        return saved_proj
+
+    # ------------------------------------------------------------------
+    # 应用层创作工坊：商业图片批量生成 & 多页轮播图文创作
+    # ------------------------------------------------------------------
+
+    async def generate_studio_images(
+        self,
+        req: GenerateStudioImagesRequest,
+        *,
+        transparent_background: bool = False,
+        best_of_n: bool = False,
+    ) -> StudioImageBatchResponse:
+        """调用所选生图引擎并发生成商业主图或场景图（支持参考精选、画幅守卫与 Best-of-2 选优）。"""
+
+        started = time.perf_counter()
+        creds = await self.config_repo.get_raw()
+        provider = ImageProviderRegistry.create(
+            req.image_provider_id or str(creds.get("default_image_provider_id") or "local_image"),
+            storage=self.storage,
+            credentials=creds,
+        )
+        ref_assets = await self.assets_repo.get_by_ids(req.reference_asset_ids)
+        ref_selector = ReferenceImageSelector(creds)
+        best_selector = BestImageSelector(creds)
+        num_candidates = 2 if (best_of_n or bool(creds.get("enable_best_of_n_keyframes", False))) else 1
+        sel = await ref_selector.select(assets=ref_assets, prompt=req.prompt, max_refs=4)
+        ref_paths = sel.selected_paths or [Path(a.file_path) for a in ref_assets if Path(a.file_path).exists()][:6]
+        style_label = IMAGE_STYLE_PRESETS.get(req.style_preset, ("", ""))[0]
+        group_name = req.project_group.strip() or "图片创作"
+
+        async def _gen_one(idx: int):
+            compiled = compile_studio_image_prompt(sel.compiled_prompt or req.prompt, req.style_preset, idx)
+            res = await best_selector.generate_best(
+                provider=provider,
+                request=KeyframeRequest(
+                    shot_id=f"img_{uuid.uuid4().hex[:8]}_{idx}",
+                    prompt=compiled,
+                    aspect_ratio=req.aspect_ratio,
+                    reference_image_paths=ref_paths,
+                    version=idx,
+                    title=style_label or req.prompt.strip()[:16],
+                    act=style_label,
+                    transparent_background=transparent_background,
+                    num_candidates=num_candidates,
+                ),
+                num_candidates=num_candidates,
+            )
+            return idx, res
+
+        generated = await asyncio.gather(*(_gen_one(i) for i in range(1, req.count + 1)))
+        saved_assets: list[AssetItem] = []
+        base_title = style_label or req.prompt.strip()[:14] or "商业图片"
+        for idx, res in generated:
+            asset = await self.register_asset(
+                group_name=group_name,
+                tag_handle=f"@{base_title[:8]}_{idx}",
+                title=f"{base_title} {idx}",
+                kind="generated_image",
+                file_path=res.image_path,
+                file_url=res.image_url,
+                metadata={
+                    "source": "image_studio",
+                    "style_preset": req.style_preset,
+                    "provider_id": res.provider_id,
+                    "aspect_ratio": req.aspect_ratio,
+                },
+            )
+            saved_assets.append(asset)
+
+        return StudioImageBatchResponse(
+            style_preset=req.style_preset,
+            elapsed_sec=round(time.perf_counter() - started, 1),
+            assets=saved_assets,
+        )
+
+    async def generate_carousel(self, req: GenerateCarouselRequest) -> CarouselDeckResponse:
+        """多页图文创作：策划多页叙事 -> 并发生成底图 -> 程序化排版 -> 按项目自动入库。"""
+
+        started = time.perf_counter()
+        creds = await self.config_repo.get_raw()
+        plan = await plan_carousel_slides(
+            topic=req.topic,
+            template_id=req.template_id,
+            page_count=req.page_count,
+            language=req.language,
+            credentials=creds,
+        )
+        provider = ImageProviderRegistry.create(
+            req.image_provider_id or str(creds.get("default_image_provider_id") or "local_image"),
+            storage=self.storage,
+            credentials=creds,
+        )
+        ref_assets = await self.assets_repo.get_by_ids(req.reference_asset_ids)
+        ref_paths = [Path(a.file_path) for a in ref_assets if Path(a.file_path).exists()][:6]
+        group_name = req.project_group.strip() or plan.title[:24] or "图文创作"
+
+        sem = asyncio.Semaphore(4)
+
+        async def _render_slide(slide):
+            async with sem:
+                raw_res = await provider.generate_keyframe(
+                    KeyframeRequest(
+                        shot_id=f"car_{uuid.uuid4().hex[:6]}_p{slide.index}",
+                        prompt=slide.prompt,
+                        aspect_ratio=req.aspect_ratio,
+                        reference_image_paths=ref_paths,
+                        version=slide.index,
+                        title=slide.headline,
+                        act=slide.role,
+                    )
+                )
+                final_path = raw_res.image_path
+                final_url = raw_res.image_url
+                if req.overlay_text:
+                    card_path = self.storage.allocate_path(
+                        "frames", ".png", prefix=f"carousel_p{slide.index}"
+                    )
+                    await asyncio.to_thread(
+                        render_carousel_slide_card,
+                        raw_res.image_path,
+                        card_path,
+                        page_index=slide.index,
+                        total_pages=len(plan.slides),
+                        role=slide.role,
+                        headline=slide.headline,
+                        body=slide.body,
+                    )
+                    final_path = card_path
+                    final_url = self.storage.to_public_url(card_path)
+                return slide, final_path, final_url, raw_res.provider_id
+
+        rendered = await asyncio.gather(*(_render_slide(s) for s in plan.slides))
+        outputs: list[CarouselSlideOutput] = []
+        for slide, final_path, final_url, prov_id in rendered:
+            asset = await self.register_asset(
+                group_name=group_name,
+                tag_handle=f"@图文_P{slide.index}",
+                title=f"P{slide.index} {slide.headline[:18]}",
+                kind="generated_image",
+                file_path=final_path,
+                file_url=final_url,
+                metadata={
+                    "source": "carousel_studio",
+                    "slide_index": slide.index,
+                    "provider_id": prov_id,
+                    "aspect_ratio": req.aspect_ratio,
+                },
+            )
+            outputs.append(
+                CarouselSlideOutput(
+                    index=slide.index,
+                    role=slide.role,
+                    headline=slide.headline,
+                    body=slide.body,
+                    prompt=slide.prompt,
+                    image_url=asset.file_url,
+                    asset_id=asset.id,
+                )
+            )
+
+        return CarouselDeckResponse(
+            title=plan.title,
+            template_id=req.template_id,
+            caption=plan.caption,
+            hashtags=plan.hashtags,
+            elapsed_sec=round(time.perf_counter() - started, 1),
+            slides=outputs,
+        )
+
+    async def redraw_carousel_slide(
+        self,
+        req: RedrawCarouselSlideRequest,
+    ) -> CarouselSlideOutput:
+        """单独重绘或改字刷新图文合集中的某一页并归档。"""
+
+        creds = await self.config_repo.get_raw()
+        provider = ImageProviderRegistry.create(
+            req.image_provider_id or str(creds.get("default_image_provider_id") or "local_image"),
+            storage=self.storage,
+            credentials=creds,
+        )
+        ref_assets = await self.assets_repo.get_by_ids(req.reference_asset_ids)
+        ref_paths = [Path(a.file_path) for a in ref_assets if Path(a.file_path).exists()][:6]
+        raw_res = await provider.generate_keyframe(
+            KeyframeRequest(
+                shot_id=f"car_re_{uuid.uuid4().hex[:6]}_p{req.index}",
+                prompt=req.prompt,
+                aspect_ratio=req.aspect_ratio,
+                reference_image_paths=ref_paths,
+                version=req.index + 1,
+                title=req.headline,
+                act=req.role,
+            )
+        )
+        final_path = raw_res.image_path
+        final_url = raw_res.image_url
+        if req.overlay_text:
+            card_path = self.storage.allocate_path("frames", ".png", prefix=f"carousel_re_p{req.index}")
+            await asyncio.to_thread(
+                render_carousel_slide_card,
+                raw_res.image_path,
+                card_path,
+                page_index=req.index,
+                total_pages=req.total_pages,
+                role=req.role,
+                headline=req.headline,
+                body=req.body,
+            )
+            final_path = card_path
+            final_url = self.storage.to_public_url(card_path)
+
+        asset = await self.register_asset(
+            group_name=req.project_group.strip() or "图文创作",
+            tag_handle=f"@图文_P{req.index}",
+            title=f"P{req.index} {req.headline[:18]}",
+            kind="generated_image",
+            file_path=final_path,
+            file_url=final_url,
+            metadata={
+                "source": "carousel_studio",
+                "slide_index": req.index,
+                "provider_id": raw_res.provider_id,
+                "aspect_ratio": req.aspect_ratio,
+            },
+        )
+        return CarouselSlideOutput(
+            index=req.index,
+            role=req.role,
+            headline=req.headline,
+            body=req.body,
+            prompt=req.prompt,
+            image_url=asset.file_url,
+            asset_id=asset.id,
+        )
+
+    # ------------------------------------------------------------------
+    # P0/P1/P2 高阶能力：任务账本断点续查、Draft 升格、开放接口记录、ComfyUI 隔离扩展
+    # ------------------------------------------------------------------
+
+    async def list_provider_jobs(self, limit: int = 100) -> list[ProviderJobRecord]:
+        return await self.provider_jobs_repo.list_recent(limit=limit)
+
+    async def list_open_api_jobs(self, limit: int = 100) -> list[OpenApiJobRecord]:
+        return await self.open_jobs_repo.list_recent(limit=limit)
+
+    async def resume_provider_job(self, job_id: str) -> ProviderJobRecord:
+        """基于已持久化的 external_job_id 零重复扣费断点续查，并自动回填目标分镜。"""
+
+        record = await self.provider_jobs_repo.get(job_id)
+        if record is None:
+            raise ValueError(f"任务账本记录不存在: {job_id}")
+        if not record.external_job_id:
+            raise ValueError("该记录尚未获得远端任务 ID，无法断点续查")
+
+        creds = await self.config_repo.get_raw()
+        provider = ProviderRegistry.create(record.provider_id, storage=self.storage, credentials=creds)
+        snap = record.request_snapshot or {}
+        raw_dur = snap.get("duration_sec")
+        dur_val = float(raw_dur) if isinstance(raw_dur, (int, float, str)) else (record.duration_sec or 8.0)
+        req = VideoGenerationRequest(
+            shot_id=str(snap.get("shot_id") or record.shot_id or job_id),
+            prompt=str(snap.get("prompt") or ""),
+            duration_sec=dur_val,
+            aspect_ratio=str(snap.get("aspect_ratio") or "9:16"),  # type: ignore[arg-type]
+            resolution=str(snap.get("resolution") or "720p"),
+            draft_mode=bool(snap.get("draft_mode", record.is_draft)),
+            project_id=record.project_id,
+        )
+        res = await provider.resume(record.external_job_id, req)
+        updated = await self.provider_jobs_repo.mark_completed(
+            record.id,
+            external_job_id=res.external_job_id or record.external_job_id,
+            output_url=res.video_url,
+            output_path=str(res.video_path),
+            duration_sec=res.duration_sec,
+            cost_cny=res.cost_cny,
+            is_draft=res.is_draft,
+        )
+
+        # 若该任务关联某个制片项目的镜头，自动把恢复下来的成片写回分镜
+        if record.project_id and record.shot_id:
+            project = await self.projects_repo.get(record.project_id)
+            if project and project.storyboard:
+                target = next((s for s in project.storyboard.shots if s.id == record.shot_id), None)
+                if target is not None:
+                    target.video_url = res.video_url
+                    target.video_path = str(res.video_path)
+                    target.status = "ready"
+                    target.error_message = None
+                    target.external_job_id = res.external_job_id or record.external_job_id
+                    project.status = (
+                        "ready"
+                        if all(s.status == "ready" for s in project.storyboard.shots)
+                        else project.status
+                    )
+                    await self.projects_repo.save(project)
+
+        assert updated is not None
+        return updated
+
+    async def promote_draft_shot(
+        self,
+        project_id: str,
+        shot_id: str,
+        req: PromoteDraftShotRequest,
+    ) -> VideoProject:
+        """将 Seedance 480p Draft 镜头按已锁定的 draft_task_id 升格渲染为 1080p 或 4K 成片。"""
+
+        project = await self.projects_repo.get(project_id)
+        if project is None or project.storyboard is None:
+            raise ValueError(f"项目不存在: {project_id}")
+        target = next((s for s in project.storyboard.shots if s.id == shot_id), None)
+        if target is None:
+            raise ValueError(f"镜头不存在: {shot_id}")
+        if not target.external_job_id:
+            raise ValueError("该镜头缺少可用的预演草稿任务 ID")
+
+        creds = await self.config_repo.get_raw()
+        provider_id = target.provider_id or project.provider_id
+        raw_provider = ProviderRegistry.create(provider_id, storage=self.storage, credentials=creds)
+        director = GeminiDirectorProvider(creds)
+        provider = build_provider_chain(
+            raw_provider,
+            director=director,
+            enable_vlm_qa=False,
+            enable_ledger=True,
+            enable_cache=False,
+        )
+        res = await provider.generate(
+            VideoGenerationRequest(
+                shot_id=target.id,
+                prompt=target.prompt,
+                duration_sec=target.duration_sec,
+                aspect_ratio=project.aspect_ratio,
+                resolution=req.resolution,
+                draft_mode=False,
+                draft_task_id=target.external_job_id,
+                project_id=project.id,
+                version=target.version + 1,
+                title=target.title,
+            )
+        )
+        target.version += 1
+        target.video_path = str(res.video_path)
+        target.video_url = res.video_url
+        target.is_draft = False
+        if res.external_job_id:
+            target.external_job_id = res.external_job_id
+        target.cost_cny = round(target.cost_cny + res.cost_cny, 2)
+        target.status = "ready"
+        project.total_cost_cny = round(sum(s.cost_cny for s in project.storyboard.shots), 2)
+        return await self.projects_repo.save(project)
+
+    async def get_comfyui_status(self) -> ComfyUiStatusResponse:
+        raw = await self.config_repo.get_raw()
+        client = ComfyUIWorkerClient(str(raw.get("comfyui_base_url") or ""), self.storage)
+        return await client.check_health()
+
+    async def run_comfyui_task(self, req: ComfyUiTaskRequest) -> ComfyUiTaskResult:
+        source_asset = await self.assets_repo.get(req.source_asset_id)
+        if source_asset is None or not Path(source_asset.file_path).exists():
+            raise ValueError("源素材不存在或本地文件缺失")
+        raw = await self.config_repo.get_raw()
+        client = ComfyUIWorkerClient(str(raw.get("comfyui_base_url") or ""), self.storage)
+        out_path, prompt_id, mode, note = await client.run_workflow(
+            workflow_type=req.workflow_type,
+            source_path=Path(source_asset.file_path),
+            prompt=req.prompt,
+        )
+        label_map = {
+            "remove_background": "透明去背",
+            "depth_control_render": "结构重绘",
+            "image_to_3d_turntable": "多视角图板",
+        }
+        suffix = label_map.get(req.workflow_type, "增强")
+        saved_asset = await self.register_asset(
+            group_name=req.project_group.strip() or source_asset.group_name,
+            tag_handle=f"@{source_asset.title[:8]}_{suffix}",
+            title=f"{source_asset.title} {suffix}",
+            kind="generated_image",
+            file_path=out_path,
+            file_url=self.storage.to_public_url(out_path),
+            metadata={
+                "source": "comfyui_worker",
+                "workflow_type": req.workflow_type,
+                "mode": mode,
+                "source_asset_id": source_asset.id,
+            },
+        )
+        return ComfyUiTaskResult(
+            workflow_type=req.workflow_type,
+            prompt_id=prompt_id,
+            mode=mode,
+            output_asset=saved_asset,
+            note=note,
+        )

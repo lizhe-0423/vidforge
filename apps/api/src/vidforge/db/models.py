@@ -85,3 +85,63 @@ class RuntimeConfigORM(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value_json: Mapped[dict[str, Any]] = mapped_column(JsonColumn, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class AgentSessionORM(Base):
+    """Flow 模式多轮对话制片会话表，持久化默认引擎设置、跨轮视觉记忆与工具轨迹。"""
+
+    __tablename__ = "agent_sessions"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    settings_json: Mapped[dict[str, Any]] = mapped_column(JsonColumn, default=dict)
+    memory_json: Mapped[dict[str, Any]] = mapped_column(JsonColumn, default=dict)
+    linked_project_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    messages_json: Mapped[list[dict[str, Any]]] = mapped_column(JsonColumn, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ProviderJobORM(Base):
+    """远端计费模型任务账本与内容指纹缓存表：防重复扣费并支持断点续查。"""
+
+    __tablename__ = "provider_jobs"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(48), default="", index=True)
+    shot_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    provider_id: Mapped[str] = mapped_column(String(64), index=True)
+    kind: Mapped[str] = mapped_column(String(24), default="video", index=True)
+    external_job_id: Mapped[str] = mapped_column(String(180), default="", index=True)
+    status: Mapped[str] = mapped_column(String(32), default="submitting", index=True)
+    input_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    output_url: Mapped[str] = mapped_column(String(512), default="")
+    output_path: Mapped[str] = mapped_column(String(512), default="")
+    duration_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    cost_cny: Mapped[float] = mapped_column(Float, default=0.0)
+    is_draft: Mapped[bool] = mapped_column(Boolean, default=False)
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    request_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JsonColumn, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class OpenApiJobORM(Base):
+    """企业开放接口（/api/open/v1）异步任务与 Webhook 投递审计表。"""
+
+    __tablename__ = "open_api_jobs"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    job_type: Mapped[str] = mapped_column(String(32), index=True)
+    project_id: Mapped[str | None] = mapped_column(String(48), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
+    webhook_url: Mapped[str] = mapped_column(String(512), default="")
+    webhook_secret: Mapped[str] = mapped_column(String(128), default="")
+    webhook_status: Mapped[str] = mapped_column(String(32), default="none")
+    webhook_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    webhook_last_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    request_json: Mapped[dict[str, Any]] = mapped_column(JsonColumn, default=dict)
+    result_json: Mapped[dict[str, Any]] = mapped_column(JsonColumn, default=dict)
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

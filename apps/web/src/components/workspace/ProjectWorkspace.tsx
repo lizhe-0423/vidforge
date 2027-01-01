@@ -6,8 +6,11 @@ import { api } from '../../api/client';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type {
   AssetItem,
+  AudioMixMode,
+  HudTheme,
   ScriptScene,
   ShotSourceType,
+  SubtitleStyle,
   VideoProject,
   VoiceMeta,
   WorkspaceStep,
@@ -38,7 +41,7 @@ export function ProjectWorkspace({
   onBackHome,
 }: ProjectWorkspaceProps) {
   const queryClient = useQueryClient();
-  const { providerId, setActivePage, showToast } = useWorkspaceStore();
+  const { providerId, setActivePage, setAssetsTab, showToast } = useWorkspaceStore();
 
   const initialStep: WorkspaceStep = project.compose_result
     ? 'timeline'
@@ -212,6 +215,9 @@ export function ProjectWorkspace({
       enable_hud_shell: boolean;
       bgm_mood: string;
       use_tts_audio: boolean;
+      audio_mix_mode: AudioMixMode;
+      subtitle_style?: SubtitleStyle;
+      hud_theme?: HudTheme;
     }) => api.composeProject(project.id, payload),
     onSuccess: () => {
       refreshProjects();
@@ -287,7 +293,10 @@ export function ProjectWorkspace({
           onPolish={(payload) => polishScriptMutation.mutate(payload)}
           onSaveScript={(payload) => saveScriptMutation.mutateAsync(payload)}
           onCompileAndNext={() => compileScriptMutation.mutate()}
-          onGoAssets={() => setActivePage('assets')}
+          onGoAssets={() => {
+            setActivePage('assets');
+            setAssetsTab('media');
+          }}
         />
       )}
 
@@ -347,7 +356,10 @@ export function ProjectWorkspace({
             updateShotMutation.mutate({ shotId, payload: { duration_sec: nextSec } })
           }
           onCompose={(payload) => composeMutation.mutate(payload)}
-          onOpenOutputs={() => setActivePage('outputs')}
+          onOpenOutputs={() => {
+            setActivePage('assets');
+            setAssetsTab('outputs');
+          }}
           onCopyManifest={() => {
             if (!project.compose_result) return;
             navigator.clipboard.writeText(

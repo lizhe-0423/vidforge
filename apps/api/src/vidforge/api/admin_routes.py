@@ -8,8 +8,11 @@ from fastapi import APIRouter, HTTPException, Path
 
 from vidforge.api.routes import FacadeDep
 from vidforge.domain.schemas import (
+    ComfyUiStatusResponse,
     DictionaryConfig,
     ImageProviderMeta,
+    OpenApiJobRecord,
+    ProviderJobRecord,
     ProviderMeta,
     ProviderTestResult,
     RuntimeModelConfig,
@@ -176,3 +179,47 @@ async def delete_project(
     if not deleted:
         raise HTTPException(status_code=404, detail="任务不存在")
     return {"deleted": True}
+
+
+@admin_router.get(
+    "/jobs",
+    response_model=list[ProviderJobRecord],
+    summary="获取远端计费模型任务账本",
+    description="展示全量视频生成外部任务 ID、内容指纹与状态，支持超时或崩溃任务的零重复扣费断点续查。",
+)
+async def list_provider_jobs(facade: FacadeDep) -> list[ProviderJobRecord]:
+    return await facade.list_provider_jobs(limit=100)
+
+
+@admin_router.post(
+    "/jobs/{job_id}/resume",
+    response_model=ProviderJobRecord,
+    summary="零重复扣费断点续查远端任务",
+    description="凭账本中已持久化的 external_job_id 继续向远端引擎查询状态并拉取成片，绝不重提 POST。",
+)
+async def resume_provider_job(
+    job_id: Annotated[str, Path(description="账本记录唯一标识")],
+    facade: FacadeDep,
+) -> ProviderJobRecord:
+    try:
+        return await facade.resume_provider_job(job_id)
+    except (ValueError, RuntimeError, NotImplementedError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@admin_router.get(
+    "/open-jobs",
+    response_model=list[OpenApiJobRecord],
+    summary="获取企业开放接口异步任务与 Webhook 投递日志",
+)
+async def list_open_api_jobs(facade: FacadeDep) -> list[OpenApiJobRecord]:
+    return await facade.list_open_api_jobs(limit=100)
+
+
+@admin_router.get(
+    "/extensions/comfyui/status",
+    response_model=ComfyUiStatusResponse,
+    summary="检测外部 ComfyUI 微服务连通状态",
+)
+async def admin_comfyui_status(facade: FacadeDep) -> ComfyUiStatusResponse:
+    return await facade.get_comfyui_status()

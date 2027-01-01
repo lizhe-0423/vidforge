@@ -1,5 +1,14 @@
 export type AspectRatio = '9:16' | '16:9' | '1:1';
-export type AssetKind = 'product_image' | 'real_clip' | 'reference_video';
+export type AudioMixMode = 'mix' | 'tts_only' | 'native_only';
+export type SubtitleStyle = 'karaoke_ass' | 'pill' | 'cinema_bar';
+export type HudTheme = 'parts_shop' | 'gta_radar' | 'tech_spec';
+export type AssetKind =
+  | 'product_image'
+  | 'real_clip'
+  | 'reference_video'
+  | 'generated_image'
+  | 'generated_video'
+  | 'generated_audio';
 export type ShotSourceType = 'ai_i2v' | 'real_clip' | 'template_shell' | 'code_cta';
 export type ShotStatus = 'planned' | 'generating' | 'qa_checking' | 'ready' | 'failed';
 export type KeyframeStatus = 'idle' | 'generating' | 'ready' | 'failed';
@@ -12,7 +21,9 @@ export type ProjectStatus =
   | 'ready'
   | 'composed'
   | 'failed';
-export type NavPage = 'studio' | 'clone' | 'assets' | 'outputs';
+export type NavPage = 'flow' | 'studio' | 'assets';
+export type StudioSubTab = 'video' | 'image' | 'carousel' | 'clone';
+export type AssetsSubTab = 'media' | 'outputs';
 export type WorkspaceStep = 'script' | 'storyboard' | 'produce' | 'timeline';
 
 export interface VoiceMeta {
@@ -247,4 +258,103 @@ export interface DictionaryConfig {
 export interface EnhancePromptResponse {
   enhanced_prompt: string;
   tips: string[];
+}
+
+export type AgentToolName =
+  | 'analyze_assets'
+  | 'generate_images'
+  | 'generate_video'
+  | 'generate_voiceover'
+  | 'promote_to_studio';
+
+export interface FlowDefaultSettings {
+  image_provider_id: string;
+  image_aspect_ratio: AspectRatio;
+  image_count: number;
+  video_provider_id: string;
+  video_aspect_ratio: AspectRatio;
+  video_duration_sec: number;
+  video_count: number;
+  voice_id: string;
+  deep_thinking: boolean;
+  best_of_n?: boolean;
+}
+
+export interface FlowProjectMemory {
+  subject_name: string;
+  visual_style: string;
+  extracted_specs: string[];
+  knowledge_notes: string;
+}
+
+export interface AgentExecutionStep {
+  id: string;
+  tool_name: AgentToolName;
+  label: string;
+  status: 'running' | 'completed' | 'failed';
+  elapsed_sec: number;
+  summary: string;
+  output_assets: AssetItem[];
+  error_message?: string | null;
+}
+
+export interface FlowChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  attached_asset_ids: string[];
+  thinking_summary: string;
+  steps: AgentExecutionStep[];
+  highlights: string[];
+  follow_up_suggestions: string[];
+  total_elapsed_sec: number;
+  generated_image_count: number;
+  generated_video_count: number;
+  generated_audio_count: number;
+  created_at: string;
+}
+
+export interface FlowSession {
+  id: string;
+  title: string;
+  settings: FlowDefaultSettings;
+  memory: FlowProjectMemory;
+  linked_project_id: string | null;
+  messages: FlowChatMessage[];
+  asset_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FlowStreamEvent {
+  type: 'step_started' | 'step_completed' | 'asset_created' | 'session_updated' | 'error';
+  step?: Partial<AgentExecutionStep>;
+  asset?: AssetItem;
+  session?: FlowSession;
+  message?: FlowChatMessage | string;
+}
+
+export interface StudioImageBatchResponse {
+  style_preset: string;
+  elapsed_sec: number;
+  assets: AssetItem[];
+}
+
+export interface CarouselSlideOutput {
+  index: number;
+  role: string;
+  headline: string;
+  body: string;
+  prompt: string;
+  image_url: string;
+  asset_id: string;
+}
+
+export interface CarouselDeckResponse {
+  title: string;
+  template_id: string;
+  caption: string;
+  hashtags: string[];
+  elapsed_sec: number;
+  slides: CarouselSlideOutput[];
 }

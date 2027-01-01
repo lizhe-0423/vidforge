@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 
-import type { VideoProject } from '../../types/vidforge';
+import type { AudioMixMode, HudTheme, SubtitleStyle, VideoProject } from '../../types/vidforge';
 
 interface TimelineStepProps {
   project: VideoProject;
@@ -25,16 +25,37 @@ interface TimelineStepProps {
     enable_hud_shell: boolean;
     bgm_mood: string;
     use_tts_audio: boolean;
+    audio_mix_mode: AudioMixMode;
+    subtitle_style: SubtitleStyle;
+    hud_theme: HudTheme;
   }) => void;
   onOpenOutputs: () => void;
   onCopyManifest: () => void;
 }
+
+const SUBTITLE_STYLES: { id: SubtitleStyle; label: string }[] = [
+  { id: 'karaoke_ass', label: '字级高亮' },
+  { id: 'pill', label: '胶囊样式' },
+  { id: 'cinema_bar', label: '影院字幕' },
+];
+
+const HUD_THEMES: { id: HudTheme; label: string }[] = [
+  { id: 'parts_shop', label: '零件商店' },
+  { id: 'gta_radar', label: '游戏雷达' },
+  { id: 'tech_spec', label: '工业标尺' },
+];
 
 const BGM_CHOICES = [
   { id: 'upbeat', label: '轻快节奏' },
   { id: 'cinematic', label: '电影氛围' },
   { id: 'tech', label: '科技现代' },
   { id: 'none', label: '无配乐' },
+];
+
+const AUDIO_MIX_CHOICES: { id: AudioMixMode; label: string }[] = [
+  { id: 'mix', label: '原声与配音混音' },
+  { id: 'native_only', label: '仅保留原声' },
+  { id: 'tts_only', label: '仅保留配音' },
 ];
 
 export function TimelineStep({
@@ -50,8 +71,10 @@ export function TimelineStep({
 
   const [previewShotId, setPreviewShotId] = useState<string | null>(null);
   const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>('karaoke_ass');
   const [enableHudShell, setEnableHudShell] = useState(project.template_id === 'interactive_shell');
-  const [useTtsAudio, setUseTtsAudio] = useState(true);
+  const [hudTheme, setHudTheme] = useState<HudTheme>('parts_shop');
+  const [audioMixMode, setAudioMixMode] = useState<AudioMixMode>('mix');
   const [bgmMood, setBgmMood] = useState(project.bgm_mood || 'upbeat');
   const [variantCount, setVariantCount] = useState(project.variant_count || 3);
 
@@ -108,10 +131,7 @@ export function TimelineStep({
         <div className="lg:col-span-5 rounded-[20px] bg-white border border-black/[0.06] p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-4">
             <div>
-              <h2 className="text-[15px] font-semibold text-[#1D1D1F]">包装轨道与矩阵导出</h2>
-              <p className="text-[12px] text-[#6E6E73] mt-0.5">
-                所有字幕与交互外壳均由代码层高清渲染，杜绝错字乱码
-              </p>
+              <h2 className="text-[15px] font-semibold text-[#1D1D1F]">包装与导出</h2>
             </div>
 
             <div className="space-y-2.5 text-[12px]">
@@ -128,18 +148,47 @@ export function TimelineStep({
                 />
               </label>
 
-              <label className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#FAFAFC] border border-black/[0.06] cursor-pointer">
-                <span className="font-medium text-[#1D1D1F] inline-flex items-center gap-2">
-                  <Mic className="w-4 h-4 text-emerald-600" />
-                  混入各镜真实配音人声轨
-                </span>
-                <input
-                  type="checkbox"
-                  checked={useTtsAudio}
-                  onChange={(e) => setUseTtsAudio(e.target.checked)}
-                  className="accent-[#F97316]"
-                />
-              </label>
+              {burnSubtitles && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SUBTITLE_STYLES.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSubtitleStyle(opt.id)}
+                      className={`py-1.5 rounded-xl text-[11px] font-medium border cursor-pointer ${
+                        subtitleStyle === opt.id
+                          ? 'bg-[#FFF4ED] border-[#F97316] text-[#EA580C]'
+                          : 'bg-[#FAFAFC] border-black/[0.07] text-[#4B5563]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5 pt-0.5">
+                <div className="text-[#6E6E73] font-medium inline-flex items-center gap-1.5">
+                  <Mic className="w-3.5 h-3.5 text-emerald-600" />
+                  人声与原声混音策略
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {AUDIO_MIX_CHOICES.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAudioMixMode(opt.id)}
+                      className={`py-1.5 px-1.5 rounded-xl text-[11px] font-medium border cursor-pointer ${
+                        audioMixMode === opt.id
+                          ? 'bg-[#ECFDF5] border-emerald-500 text-emerald-700'
+                          : 'bg-[#FAFAFC] border-black/[0.07] text-[#4B5563]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <label className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#FAFAFC] border border-black/[0.06] cursor-pointer">
                 <span className="font-medium text-[#1D1D1F] inline-flex items-center gap-2">
@@ -153,6 +202,25 @@ export function TimelineStep({
                   className="accent-[#F97316]"
                 />
               </label>
+
+              {enableHudShell && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {HUD_THEMES.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setHudTheme(opt.id)}
+                      className={`py-1.5 rounded-xl text-[11px] font-medium border cursor-pointer ${
+                        hudTheme === opt.id
+                          ? 'bg-[#EEF2FF] border-[#6366F1] text-[#4F46E5]'
+                          : 'bg-[#FAFAFC] border-black/[0.07] text-[#4B5563]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="space-y-1.5 pt-1">
                 <div className="text-[#6E6E73] font-medium inline-flex items-center gap-1.5">
@@ -205,7 +273,10 @@ export function TimelineStep({
                 burn_subtitles: burnSubtitles,
                 enable_hud_shell: enableHudShell,
                 bgm_mood: bgmMood,
-                use_tts_audio: useTtsAudio,
+                use_tts_audio: audioMixMode !== 'native_only',
+                audio_mix_mode: audioMixMode,
+                subtitle_style: subtitleStyle,
+                hud_theme: hudTheme,
               })
             }
             className="w-full h-12 rounded-2xl bg-[#1D1D1F] hover:bg-black text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-50 cursor-pointer"
@@ -223,9 +294,9 @@ export function TimelineStep({
       {/* 下方可视化多轨轻剪辑时间轴 */}
       <div className="rounded-[20px] bg-white border border-black/[0.06] p-4 space-y-3">
         <div className="flex items-center justify-between text-[12px]">
-          <span className="font-semibold text-[#1D1D1F]">可视化多轨时间轴</span>
+          <span className="font-semibold text-[#1D1D1F]">多轨时间轴</span>
           <span className="text-[#8E8E93] tabular-nums">
-            共 {shots.length} 段 · 总时长 {totalSec} 秒 · 点击画面块可预览或微调时长
+            {shots.length} 段 · {totalSec} 秒
           </span>
         </div>
 

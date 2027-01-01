@@ -8,6 +8,7 @@ import { ProjectWorkspace } from '../components/workspace/ProjectWorkspace';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type {
   AssetItem,
+  ImageProviderMeta,
   ProviderMeta,
   TemplateMeta,
   VideoProject,
@@ -17,6 +18,7 @@ import type {
 interface StudioPageProps {
   templates: TemplateMeta[];
   providers: ProviderMeta[];
+  imageProviders: ImageProviderMeta[];
   languages: string[];
   assets: AssetItem[];
   projects: VideoProject[];
@@ -113,6 +115,7 @@ const CURATED_CASES: VisualCaseItem[] = [
 export function StudioPage({
   templates,
   providers,
+  imageProviders,
   languages,
   assets,
   projects,
@@ -194,6 +197,7 @@ export function StudioPage({
       <ComposerBar
         templates={templates}
         providers={providers}
+        imageProviders={imageProviders}
         languages={languages}
         assets={assets}
         isSubmitting={createMutation.isPending}
@@ -264,10 +268,6 @@ export function StudioPage({
               </div>
             )}
           </div>
-
-          <span className="text-[12px] text-[#8E8E93]">
-            首页极简发起，创建后自动进入剧本打磨与四步制片台
-          </span>
         </div>
 
         {galleryTab === 'cases' ? (
@@ -395,7 +395,7 @@ export function StudioPage({
 
             {projects.length === 0 && (
               <div className="col-span-full rounded-2xl bg-white border border-black/[0.06] p-8 text-center text-[13px] text-[#8E8E93]">
-                暂无历史项目，在上方输入创意即可生成剧本并进入四步制片台
+                暂无项目
               </div>
             )}
           </div>

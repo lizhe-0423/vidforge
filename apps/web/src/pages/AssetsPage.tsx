@@ -1,254 +1,687 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Film, Image, Loader2, Trash2, Upload } from 'lucide-react';
-import { useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  Loader2,
+  MessageSquare,
+  Mic,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 
 import { api } from '../api/client';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { AssetItem, AssetKind } from '../types/vidforge';
+import type { AssetItem } from '../types/vidforge';
 
 interface AssetsPageProps {
   assets: AssetItem[];
   categories: string[];
 }
 
-export function AssetsPage({ assets, categories }: AssetsPageProps) {
+interface ProjectFolder {
+  name: string;
+  items: AssetItem[];
+  imageCount: number;
+  videoCount: number;
+  audioCount: number;
+  sessionId?: string;
+}
+
+type MediaFilter = 'all' | 'image' | 'video' | 'audio';
+
+function isImageAsset(asset: AssetItem): boolean {
+  return asset.kind === 'product_image' || asset.kind === 'generated_image';
+}
+
+function isVideoAsset(asset: AssetItem): boolean {
+  return (
+    asset.kind === 'generated_video' ||
+    asset.kind === 'real_clip' ||
+    asset.kind === 'reference_video'
+  );
+}
+
+function kindLabel(kind: AssetItem['kind']): string {
+  switch (kind) {
+    case 'generated_image':
+      return '生成图';
+    case 'generated_video':
+      return '生成视频';
+    case 'generated_audio':
+      return '语音';
+    case 'real_clip':
+      return '实拍';
+    case 'reference_video':
+      return '参考视频';
+    default:
+      return '参考图';
+  }
+}
+
+export function AssetsPage({ assets }: AssetsPageProps) {
   const queryClient = useQueryClient();
-  const { toggleAssetId, selectedAssetIds, setActivePage, showToast } = useWorkspaceStore();
+  const {
+    toggleAssetId,
+    selectedAssetIds,
+    setActivePage,
+    setActiveFlowSessionId,
+    showToast,
+  } = useWorkspaceStore();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [groupName, setGroupName] = useState('');
-  const [tagHandle, setTagHandle] = useState('');
-  const [title, setTitle] = useState('');
-  const [kind, setKind] = useState<AssetKind>('product_image');
-  const [category, setCategory] = useState('');
-  const [file, setFile] = useState<File | null>(null);
+  const [viewMode, setViewMode] = useState<'folders' | 'all'>('folders');
+  const [activeFolderName, setActiveFolderName] = useState<string | null>(null);
+  const [customFolders, setCustomFolders] = useState<string[]>([]);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isUploading, setIsUploading] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
 
-  const uploadMutation = useMutation({
-    mutationFn: api.uploadAsset,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['assets'] });
-      setTitle('');
-      setFile(null);
-      showToast('素材已入库');
-    },
-    onError: (err: Error) => showToast(err.message),
-  });
+  const folders = useMemo<ProjectFolder[]>(() => {
+    const map = new Map<string, AssetItem[]>();
+    for (const custom of customFolders) {
+      if (!map.has(custom)) map.set(custom, []);
+    }
+    for (const asset of assets) {
+      const name = asset.group_name?.trim() || '未归类项目';
+      const list = map.get(name) ?? [];
+      list.push(asset);
+      map.set(name, list);
+    }
+
+    const result: ProjectFolder[] = [];
+    for (const [name, items] of map.entries()) {
+      const sid = items.find((a) => typeof a.metadata?.session_id === 'string')?.metadata
+        ?.session_id;
+      result.push({
+        name,
+        items,
+        imageCount: items.filter(isImageAsset).length,
+        videoCount: items.filter(isVideoAsset).length,
+        audioCount: items.filter((a) => a.kind === 'generated_audio').length,
+        sessionId: typeof sid === 'string' ? sid : undefined,
+      });
+    }
+    return result;
+  }, [assets, customFolders]);
+
+  const activeFolder = useMemo(
+    () => (activeFolderName ? folders.find((f) => f.name === activeFolderName) || null : null),
+    [folders, activeFolderName]
+  );
 
   const deleteMutation = useMutation({
     mutationFn: api.deleteAsset,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['assets'] });
-      showToast('素材已移除');
+      showToast('已删除');
     },
   });
 
-  const handleUpload = () => {
-    if (!file) {
-      showToast('请先选择本地文件');
-      return;
+  const renameMutation = useMutation({
+    mutationFn: api.renameAssetGroup,
+    onSuccess: (_, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['assets'] });
+      setCustomFolders((prev) =>
+        prev.map((f) => (f === vars.old_name ? vars.new_name : f))
+      );
+      if (activeFolderName === vars.old_name) {
+        setActiveFolderName(vars.new_name);
+      }
+      setRenamingFolder(null);
+      showToast('项目名称已更新');
+    },
+    onError: (err: Error) => showToast(err.message),
+  });
+
+  const createFlowMutation = useMutation({
+    mutationFn: api.createFlowSession,
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ['flow-sessions'] });
+      setActiveFlowSessionId(created.id);
+      setActivePage('flow');
+    },
+    onError: (err: Error) => showToast(err.message),
+  });
+
+  const handleCreateFolder = () => {
+    const clean = newFolderName.trim();
+    if (!clean) return;
+    if (!folders.some((f) => f.name === clean)) {
+      setCustomFolders((prev) => [clean, ...prev]);
     }
-    const cleanGroup = groupName.trim() || '未分组';
-    const cleanTag = tagHandle.trim() || cleanGroup;
-    uploadMutation.mutate({
-      file,
-      groupName: cleanGroup,
-      tagHandle: cleanTag,
-      title: title.trim() || file.name,
-      kind,
-      category: category.trim(),
-    });
+    setActiveFolderName(clean);
+    setViewMode('folders');
+    setCreatingFolder(false);
+    setNewFolderName('');
   };
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[18px] font-semibold text-[#1D1D1F]">素材库</h1>
-          <p className="text-[12px] text-[#6E6E73] mt-0.5">
-            上传主体参考图与实拍视频片段，在视频工坊中随时点选引用
-          </p>
-        </div>
+  const handleRenameSubmit = (oldName: string) => {
+    const clean = renameDraft.trim();
+    if (!clean || clean === oldName) {
+      setRenamingFolder(null);
+      return;
+    }
+    const targetFolder = folders.find((f) => f.name === oldName);
+    if (!targetFolder || targetFolder.items.length === 0) {
+      setCustomFolders((prev) => prev.map((f) => (f === oldName ? clean : f)));
+      if (activeFolderName === oldName) setActiveFolderName(clean);
+      setRenamingFolder(null);
+      return;
+    }
+    renameMutation.mutate({ old_name: oldName, new_name: clean });
+  };
+
+  const handleUploadFiles = async (files: File[], targetProjectName?: string) => {
+    if (files.length === 0) return;
+    const projectName = targetProjectName || activeFolderName || '默认项目';
+    const existingSid = folders.find((f) => f.name === projectName)?.sessionId || '';
+    setIsUploading(true);
+    try {
+      for (const file of files) {
+        const isVideo = file.type.startsWith('video/');
+        const baseName = file.name.replace(/\.[^.]+$/, '') || '素材';
+        await api.uploadAsset({
+          file,
+          groupName: projectName,
+          tagHandle: baseName.slice(0, 12),
+          title: baseName,
+          kind: isVideo ? 'real_clip' : 'product_image',
+          category: '',
+          sessionId: existingSid,
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ['assets'] });
+      showToast(`已上传 ${files.length} 项到「${projectName}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '上传失败');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleOpenInFlow = (folder: ProjectFolder) => {
+    if (folder.sessionId) {
+      setActiveFlowSessionId(folder.sessionId);
+      setActivePage('flow');
+      return;
+    }
+    createFlowMutation.mutate({ title: folder.name });
+  };
+
+  const visibleItems = useMemo(() => {
+    const base = activeFolder ? activeFolder.items : assets;
+    const byType = base.filter((a) => {
+      if (mediaFilter === 'all') return true;
+      if (mediaFilter === 'image') return isImageAsset(a);
+      if (mediaFilter === 'video') return isVideoAsset(a);
+      return a.kind === 'generated_audio';
+    });
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return byType;
+    return byType.filter(
+      (a) =>
+        a.title.toLowerCase().includes(q) ||
+        a.tag_handle.toLowerCase().includes(q) ||
+        a.group_name.toLowerCase().includes(q)
+    );
+  }, [activeFolder, assets, mediaFilter, searchQuery]);
+
+  const filteredFolders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return folders;
+    return folders.filter(
+      (f) =>
+        f.name.toLowerCase().includes(q) ||
+        f.items.some((a) => a.title.toLowerCase().includes(q))
+    );
+  }, [folders, searchQuery]);
+
+  const renderAssetGrid = (items: AssetItem[]) => (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0) handleUploadFiles(files);
+      }}
+      className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 rounded-2xl transition-all ${
+        isDragging ? 'ring-2 ring-[#F97316] ring-offset-4 ring-offset-[#F6F5FC]' : ''
+      }`}
+    >
+      {items.map((asset) => {
+        const picked = selectedAssetIds.includes(asset.id);
+        return (
+          <div
+            key={asset.id}
+            className="group rounded-[18px] bg-white border border-black/[0.06] overflow-hidden flex flex-col justify-between shadow-[0_1px_4px_rgba(0,0,0,0.03)]"
+          >
+            <div className="aspect-[16/11] bg-[#141519] relative overflow-hidden">
+              {isImageAsset(asset) ? (
+                <img
+                  src={asset.file_url}
+                  alt={asset.title}
+                  className="w-full h-full object-cover"
+                />
+              ) : asset.kind === 'generated_audio' ? (
+                <div className="w-full h-full flex flex-col items-center justify-center p-3 gap-2 text-white">
+                  <Mic className="w-5 h-5 text-[#F97316]" />
+                  <audio src={asset.file_url} controls className="w-full max-w-[200px] h-8" />
+                </div>
+              ) : (
+                <video
+                  src={asset.file_url}
+                  controls
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-cover"
+                />
+              )}
+
+              <span className="absolute top-2 left-2 text-[10px] px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm text-white font-medium">
+                {kindLabel(asset.kind)}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => deleteMutation.mutate(asset.id)}
+                className="opacity-0 group-hover:opacity-100 transition-opacity absolute top-2 right-2 w-7 h-7 rounded-full bg-black/55 hover:bg-red-600 text-white flex items-center justify-center cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[#1D1D1F] truncate">{asset.title}</div>
+                <div className="text-[10px] text-[#8E8E93] truncate">{asset.tag_handle}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  toggleAssetId(asset.id);
+                  showToast(picked ? '已取消引用' : '已加入引用');
+                }}
+                className={`shrink-0 h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                  picked
+                    ? 'bg-[#FFF4ED] text-[#EA580C]'
+                    : 'bg-[#F6F5FC] hover:bg-black/[0.06] text-[#4B5563]'
+                }`}
+              >
+                {picked ? '已选' : '引用'}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+
+      {items.length === 0 && (
         <button
           type="button"
-          onClick={() => setActivePage('studio')}
-          className="h-9 px-4 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-[12px] font-medium cursor-pointer"
+          onClick={() => fileInputRef.current?.click()}
+          className="col-span-full rounded-[22px] bg-white border border-dashed border-black/15 hover:border-[#F97316] p-12 flex flex-col items-center justify-center gap-2 text-[#8E8E93] hover:text-[#EA580C] transition-colors cursor-pointer"
         >
-          返回视频工坊
+          <Upload className="w-5 h-5" />
+          <span className="text-[13px] font-medium">上传素材</span>
         </button>
-      </div>
+      )}
+    </div>
+  );
 
-      {/* 通用上传卡片（零业务硬编码） */}
-      <div className="rounded-[20px] bg-white border border-black/[0.06] p-5 space-y-4 shadow-xs">
-        <div className="text-[13px] font-semibold text-[#1D1D1F]">上传新素材</div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          <input
-            type="text"
-            value={groupName}
-            onChange={(e) => setGroupName(e.target.value)}
-            placeholder="素材分组名称"
-            className="h-9 px-3 rounded-xl bg-[#F8F8FB] border border-black/[0.08] text-[12px] outline-none focus:border-[#F97316]"
-          />
-          <input
-            type="text"
-            value={tagHandle}
-            onChange={(e) => setTagHandle(e.target.value)}
-            placeholder="引用标识"
-            className="h-9 px-3 rounded-xl bg-[#F8F8FB] border border-black/[0.08] text-[12px] outline-none focus:border-[#F97316]"
-          />
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="素材名称"
-            className="h-9 px-3 rounded-xl bg-[#F8F8FB] border border-black/[0.08] text-[12px] outline-none focus:border-[#F97316]"
-          />
-          <select
-            value={kind}
-            onChange={(e) => setKind(e.target.value as AssetKind)}
-            className="h-9 px-3 rounded-xl bg-[#F8F8FB] border border-black/[0.08] text-[12px] outline-none focus:border-[#F97316]"
-          >
-            <option value="product_image">参考图</option>
-            <option value="real_clip">实拍片段</option>
-          </select>
+  return (
+    <div className="space-y-5">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          if (files.length > 0) {
+            handleUploadFiles(files);
+            e.target.value = '';
+          }
+        }}
+        className="hidden"
+      />
 
-          {categories.length > 0 ? (
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="h-9 px-3 rounded-xl bg-[#F8F8FB] border border-black/[0.08] text-[12px] outline-none focus:border-[#F97316]"
-            >
-              <option value="">分类标签选填</option>
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              type="text"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              placeholder="自定义分类标签"
-              className="h-9 px-3 rounded-xl bg-[#F8F8FB] border border-black/[0.08] text-[12px] outline-none focus:border-[#F97316]"
-            />
-          )}
-        </div>
+      {/* 项目内部视图 */}
+      {activeFolder ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveFolderName(null);
+                  setMediaFilter('all');
+                }}
+                className="h-8 px-3 rounded-full bg-white hover:bg-gray-50 border border-black/[0.07] text-[12px] font-medium text-[#1D1D1F] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>全部项目</span>
+              </button>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={kind === 'product_image' ? 'image/*' : 'video/*'}
-          onChange={(e) => setFile(e.target.files?.[0] || null)}
-          className="hidden"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="h-9 px-4 rounded-xl bg-[#F8F8FB] hover:bg-[#F3F4F6] border border-dashed border-black/15 text-[12px] font-medium text-[#374151] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5 text-[#F97316]" />
-            <span>{file ? file.name : '选择本地文件'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={uploadMutation.isPending}
-            onClick={handleUpload}
-            className="h-9 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-          >
-            {uploadMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            <span>{uploadMutation.isPending ? '上传中' : '入库保存'}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {assets.map((asset) => {
-          const picked = selectedAssetIds.includes(asset.id);
-          const catLabel = typeof asset.metadata.category === 'string' ? asset.metadata.category : '';
-          return (
-            <div
-              key={asset.id}
-              className="rounded-[20px] bg-white border border-black/[0.06] overflow-hidden flex flex-col justify-between"
-            >
-              <div className="aspect-[16/10] bg-[#18181B] relative overflow-hidden">
-                {asset.kind === 'product_image' ? (
-                  <img
-                    src={asset.file_url}
-                    alt={asset.title}
-                    className="w-full h-full object-cover"
+              {renamingFolder === activeFolder.name ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={renameDraft}
+                    autoFocus
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleRenameSubmit(activeFolder.name);
+                      if (e.key === 'Escape') setRenamingFolder(null);
+                    }}
+                    className="h-8 px-3 rounded-xl bg-white border border-[#F97316] text-[13px] font-semibold text-[#1D1D1F] outline-none"
                   />
-                ) : (
-                  <video
-                    src={asset.file_url}
-                    controls
-                    muted
-                    playsInline
-                    className="w-full h-full object-cover"
-                  />
-                )}
-                <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-black/55 backdrop-blur-sm text-white">
-                  {asset.kind === 'product_image' ? (
-                    <Image className="w-3 h-3" />
-                  ) : (
-                    <Film className="w-3 h-3" />
-                  )}
-                  {asset.kind === 'product_image' ? '参考图' : '实拍片段'}
-                </span>
-                {catLabel && (
-                  <span className="absolute top-2.5 right-2.5 text-[10px] px-2 py-0.5 rounded-md bg-white/85 text-[#1D1D1F] font-medium">
-                    {catLabel}
-                  </span>
-                )}
-              </div>
-
-              <div className="p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-semibold text-[#1D1D1F] truncate">
-                      {asset.title}
-                    </div>
-                    <div className="text-[11px] text-[#6E6E73]">
-                      {asset.group_name} · {asset.tag_handle}
-                    </div>
-                  </div>
                   <button
                     type="button"
-                    onClick={() => deleteMutation.mutate(asset.id)}
-                    className="w-7 h-7 rounded-lg hover:bg-red-50 text-[#9CA3AF] hover:text-red-600 flex items-center justify-center cursor-pointer"
+                    onClick={() => handleRenameSubmit(activeFolder.name)}
+                    className="w-8 h-8 rounded-full bg-[#1D1D1F] text-white flex items-center justify-center cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Check className="w-3.5 h-3.5" />
                   </button>
                 </div>
+              ) : (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h2 className="text-[16px] font-semibold text-[#1D1D1F] truncate">
+                    {activeFolder.name}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenamingFolder(activeFolder.name);
+                      setRenameDraft(activeFolder.name);
+                    }}
+                    className="w-7 h-7 rounded-full hover:bg-black/[0.05] text-[#8E8E93] hover:text-[#1D1D1F] flex items-center justify-center cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex p-0.5 rounded-full bg-white border border-black/[0.06]">
+                {(
+                  [
+                    ['all', '全部'],
+                    ['image', '图片'],
+                    ['video', '视频'],
+                    ['audio', '语音'],
+                  ] as [MediaFilter, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setMediaFilter(id)}
+                    className={`px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer ${
+                      mediaFilter === id
+                        ? 'bg-[#1D1D1F] text-white'
+                        : 'text-[#6B7280] hover:text-[#1D1D1F]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleOpenInFlow(activeFolder)}
+                className="h-8 px-3.5 rounded-full bg-white hover:bg-[#FFF4ED] border border-black/[0.08] hover:border-[#FDBA74] text-[12px] font-medium text-[#1D1D1F] hover:text-[#EA580C] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-[#F97316]" />
+                <span>对话创作</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-8 px-4 rounded-full bg-[#1D1D1F] hover:bg-black text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isUploading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>{isUploading ? '上传中' : '批量上传'}</span>
+              </button>
+            </div>
+          </div>
+
+          {renderAssetGrid(visibleItems)}
+        </>
+      ) : (
+        /* 项目文件夹总览与全部平铺切换 */
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="inline-flex p-0.5 rounded-full bg-white border border-black/[0.06]">
                 <button
                   type="button"
-                  onClick={() => {
-                    toggleAssetId(asset.id);
-                    showToast(picked ? '已取消引用该素材' : '已加入视频工坊引用');
-                  }}
-                  className={`w-full h-8 rounded-xl text-[12px] font-medium transition-colors cursor-pointer ${
-                    picked
-                      ? 'bg-[#FFF4ED] text-[#EA580C] border border-[#FED7AA]'
-                      : 'bg-[#F8F8FB] hover:bg-[#F3F4F6] text-[#374151] border border-black/[0.06]'
+                  onClick={() => setViewMode('folders')}
+                  className={`px-3.5 py-1 rounded-full text-[12px] font-medium cursor-pointer ${
+                    viewMode === 'folders'
+                      ? 'bg-[#1D1D1F] text-white'
+                      : 'text-[#6B7280] hover:text-[#1D1D1F]'
                   }`}
                 >
-                  {picked ? '已加入工坊引用' : '加入工坊引用'}
+                  按项目 {folders.length}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('all')}
+                  className={`px-3.5 py-1 rounded-full text-[12px] font-medium cursor-pointer ${
+                    viewMode === 'all'
+                      ? 'bg-[#1D1D1F] text-white'
+                      : 'text-[#6B7280] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  全部 {assets.length}
                 </button>
               </div>
-            </div>
-          );
-        })}
 
-        {assets.length === 0 && (
-          <div className="sm:col-span-2 lg:col-span-3 rounded-[20px] bg-white border border-black/[0.06] p-12 text-center text-[13px] text-[#8E8E93]">
-            素材库为空，上传参考图或实拍片段后即可在工坊中直接引用
+              <div className="relative w-[200px] sm:w-[240px]">
+                <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索项目或素材"
+                  className="w-full h-8 pl-8 pr-3 rounded-full bg-white border border-black/[0.07] focus:border-[#F97316] text-[12px] outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {creatingFolder ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newFolderName}
+                    autoFocus
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleCreateFolder();
+                      if (e.key === 'Escape') setCreatingFolder(false);
+                    }}
+                    placeholder="项目名称"
+                    className="h-8 w-[160px] px-3 rounded-full bg-white border border-[#F97316] text-[12px] outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCreateFolder}
+                    className="h-8 px-3 rounded-full bg-[#1D1D1F] text-white text-[12px] font-medium cursor-pointer"
+                  >
+                    确定
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreatingFolder(false)}
+                    className="w-8 h-8 rounded-full bg-white border border-black/[0.08] text-[#6E6E73] flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCreatingFolder(true)}
+                  className="h-8 px-4 rounded-full bg-[#1D1D1F] hover:bg-black text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>新建项目</span>
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </div>
+
+          {viewMode === 'folders' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredFolders.map((folder) => {
+                const previews = folder.items
+                  .filter((a) => isImageAsset(a) || isVideoAsset(a))
+                  .slice(0, 4);
+                return (
+                  <div
+                    key={folder.name}
+                    onClick={() => setActiveFolderName(folder.name)}
+                    className="vf-card-hover group rounded-[22px] bg-white border border-black/[0.06] overflow-hidden cursor-pointer flex flex-col"
+                  >
+                    {/* 2x2 拼贴封面 */}
+                    <div className="aspect-[16/10] bg-[#141519] overflow-hidden relative">
+                      {previews.length >= 2 ? (
+                        <div className="w-full h-full grid grid-cols-2 grid-rows-2 gap-0.5 bg-[#141519]">
+                          {Array.from({ length: 4 }).map((_, idx) => {
+                            const item = previews[idx];
+                            if (!item) {
+                              return <div key={idx} className="bg-[#1F2128]" />;
+                            }
+                            return (
+                              <div key={item.id} className="overflow-hidden bg-[#1F2128]">
+                                {isImageAsset(item) ? (
+                                  <img
+                                    src={item.file_url}
+                                    alt={item.title}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <video
+                                    src={item.file_url}
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                    className="w-full h-full object-cover"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : previews.length === 1 ? (
+                        isImageAsset(previews[0]) ? (
+                          <img
+                            src={previews[0].file_url}
+                            alt={previews[0].title}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <video
+                            src={previews[0].file_url}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                          />
+                        )
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-[#F3F2FA] text-[#A1A1AA]">
+                          <FolderOpen className="w-8 h-8" />
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingFolder(folder.name);
+                          setRenameDraft(folder.name);
+                          setActiveFolderName(folder.name);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 transition-opacity absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-black/55 hover:bg-black/80 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="px-4 py-3 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-semibold text-[#1D1D1F] truncate">
+                          {folder.name}
+                        </div>
+                        <div className="flex items-center gap-2.5 text-[11px] text-[#8E8E93] mt-0.5 tabular-nums">
+                          {folder.imageCount > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              <ImageIcon className="w-3 h-3" />
+                              {folder.imageCount}
+                            </span>
+                          )}
+                          {folder.videoCount > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              <Film className="w-3 h-3" />
+                              {folder.videoCount}
+                            </span>
+                          )}
+                          {folder.audioCount > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              <Mic className="w-3 h-3" />
+                              {folder.audioCount}
+                            </span>
+                          )}
+                          {folder.items.length === 0 && <span>0 项</span>}
+                        </div>
+                      </div>
+
+                      <span className="text-[11px] px-2.5 py-1 rounded-full bg-[#F6F5FC] text-[#4B5563] font-medium tabular-nums shrink-0">
+                        {folder.items.length} 项
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {filteredFolders.length === 0 && (
+                <div className="col-span-full rounded-[20px] bg-white border border-black/[0.06] p-12 text-center text-[13px] text-[#8E8E93]">
+                  暂无项目
+                </div>
+              )}
+            </div>
+          ) : (
+            renderAssetGrid(visibleItems)
+          )}
+        </>
+      )}
     </div>
   );
 }

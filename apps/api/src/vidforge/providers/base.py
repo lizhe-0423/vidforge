@@ -1,20 +1,31 @@
-"""多厂商模型适配层抽象与工厂注册表。
+"""多厂商模型适配层抽象、防重复扣费异常体系与工厂注册表。
 
 横向扩展指南：
-    新增视频模型厂商时，继承 :class:`VideoProvider` 实现异步 ``generate`` 方法，
-    并添加 ``@ProviderRegistry.register``，系统将自动接入后台管理配置与装饰器增强链。
+    新增视频模型厂商时，继承 :class:`VideoProvider` 实现异步 ``generate`` 方法
+    （可选实现 ``resume`` 支持外部任务断点续查），并添加 ``@ProviderRegistry.register``，
+    系统将自动接入后台管理配置、账本记录与装饰器增强链。
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from vidforge.core.storage import MediaStorage
 from vidforge.domain.schemas import AspectRatio, ProviderMeta, QaResult, Storyboard, ViralRecipe
+
+SubmitCallback = Callable[[str], Awaitable[None]]
+
+
+class ProviderJobRejectedError(RuntimeError):
+    """远端模型明确拒绝（4xx 参数/风控错误或任务终态失败），禁止盲目重试。"""
+
+
+class BillableSubmitAmbiguousError(RuntimeError):
+    """计费创建请求（POST）在网络层超时或断连，任务可能已在远端扣费创建，严禁自动重提。"""
 
 
 @dataclass
@@ -32,6 +43,11 @@ class VideoGenerationRequest:
     version: int = 1
     title: str = ""
     subtitle_hint: str = ""
+    resolution: str = "720p"
+    draft_mode: bool = False
+    draft_task_id: str | None = None
+    project_id: str = ""
+    on_submit: SubmitCallback | None = None
 
 
 @dataclass
@@ -43,6 +59,9 @@ class VideoGenerationResult:
     cost_cny: float = 0.0
     elapsed_sec: float = 0.0
     qa: QaResult | None = None
+    external_job_id: str = ""
+    is_draft: bool = False
+    cache_hit: bool = False
 
 
 class VideoProvider(ABC):
@@ -56,6 +75,8 @@ class VideoProvider(ABC):
     supports_reference_images: bool = True
     supports_first_last_frame: bool = False
     supports_native_audio: bool = False
+    supports_draft_to_final: bool = False
+    supports_resume: bool = False
     price_per_sec_cny: float = 0.0
 
     def __init__(self, storage: MediaStorage, credentials: dict[str, Any]) -> None:
@@ -82,6 +103,15 @@ class VideoProvider(ABC):
     @abstractmethod
     async def generate(self, request: VideoGenerationRequest) -> VideoGenerationResult:
         """Generate a single video shot and persist it to MediaStorage."""
+
+    async def resume(
+        self,
+        external_job_id: str,
+        request: VideoGenerationRequest,
+    ) -> VideoGenerationResult:
+        """零重复扣费断点续查：使用已持久化的远端任务 ID 继续轮询并下载成片。"""
+
+        raise NotImplementedError(f"{self.display_name} 暂不支持远端任务断点续查: {external_job_id}")
 
 
 class DirectorProvider(ABC):

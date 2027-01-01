@@ -45,6 +45,10 @@ class ReferenceI2VStrategy(CreationStrategy):
             version=ctx.shot.version,
             title=ctx.shot.title,
             subtitle_hint=ctx.shot.subtitle_text,
+            project_id=ctx.project_id,
+            draft_mode=ctx.draft_mode,
+            draft_task_id=ctx.draft_task_id,
+            resolution=ctx.resolution,
         )
         return await ctx.provider.generate(req)
 
@@ -71,6 +75,10 @@ class FirstLastFrameStrategy(CreationStrategy):
             version=ctx.shot.version,
             title=ctx.shot.title,
             subtitle_hint=ctx.shot.subtitle_text,
+            project_id=ctx.project_id,
+            draft_mode=ctx.draft_mode,
+            draft_task_id=ctx.draft_task_id,
+            resolution=ctx.resolution,
         )
         return await ctx.provider.generate(req)
 

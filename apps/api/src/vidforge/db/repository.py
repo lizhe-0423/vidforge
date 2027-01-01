@@ -8,12 +8,27 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vidforge.core.config import get_settings
-from vidforge.db.models import AssetORM, RuntimeConfigORM, VideoProjectORM, ViralRecipeORM, utc_now
+from vidforge.db.models import (
+    AgentSessionORM,
+    AssetORM,
+    OpenApiJobORM,
+    ProviderJobORM,
+    RuntimeConfigORM,
+    VideoProjectORM,
+    ViralRecipeORM,
+    utc_now,
+)
 from vidforge.domain.schemas import (
     AssetItem,
     ComposeResult,
+    FlowChatMessage,
+    FlowDefaultSettings,
+    FlowProjectMemory,
+    FlowSession,
     MetricsOverview,
     MoneyShot,
+    OpenApiJobRecord,
+    ProviderJobRecord,
     RecipeBeat,
     ScriptDraft,
     Storyboard,
@@ -134,6 +149,14 @@ class AssetRepository:
         await self.session.delete(row)
         await self.session.commit()
         return True
+
+    async def rename_group(self, old_name: str, new_name: str) -> int:
+        result = await self.session.execute(select(AssetORM).where(AssetORM.group_name == old_name))
+        rows = list(result.scalars().all())
+        for row in rows:
+            row.group_name = new_name
+        await self.session.commit()
+        return len(rows)
 
 
 class RecipeRepository:
@@ -321,29 +344,51 @@ class RuntimeConfigRepository:
             "default_provider_id": "local_studio",
             "enabled_provider_ids": [
                 "local_studio",
+                "omni_12_flash",
                 "veo_31_fast",
-                "veo_31_lite",
                 "seedance_25",
-                "kling_40",
+                "seedance_26",
+                "openrouter_omni_12",
+                "openrouter_veo_31_lite",
             ],
             "default_image_provider_id": "local_image",
-            "enabled_image_provider_ids": ["local_image", "nano_banana", "seedream_45"],
+            "enabled_image_provider_ids": [
+                "local_image",
+                "nano_banana_3",
+                "seedream_55",
+                "seedream_45",
+                "openrouter_nano_banana_3",
+            ],
             "gemini_api_key": settings.gemini_api_key,
             "volc_api_key": settings.volc_api_key,
             "volc_seedance_endpoint": settings.volc_seedance_endpoint,
+            "volc_seedance26_endpoint": settings.volc_seedance26_endpoint,
             "volc_seedream_endpoint": settings.volc_seedream_endpoint,
+            "volc_seedream55_endpoint": settings.volc_seedream55_endpoint,
             "kling_access_key": settings.kling_access_key,
             "kling_secret_key": settings.kling_secret_key,
+            "openrouter_api_key": settings.openrouter_api_key,
+            "open_api_key": settings.open_api_key,
+            "comfyui_base_url": settings.comfyui_base_url,
             "enable_vlm_qa": True,
             "max_qa_retries": 1,
+            "enable_best_of_n_keyframes": False,
+            "enable_content_hash_cache": True,
         }
         stored = await self._get_doc(self.CONFIG_KEY)
         for k, v in stored.items():
             if k in (
                 "enable_vlm_qa",
                 "max_qa_retries",
+                "enable_best_of_n_keyframes",
+                "enable_content_hash_cache",
                 "enabled_provider_ids",
                 "enabled_image_provider_ids",
+                "comfyui_base_url",
+                "volc_seedance_endpoint",
+                "volc_seedance26_endpoint",
+                "volc_seedream_endpoint",
+                "volc_seedream55_endpoint",
             ):
                 base[k] = v
             elif v is not None and v != "":
@@ -388,3 +433,298 @@ class RuntimeConfigRepository:
         }
         await self._save_doc(self.DICTIONARIES_KEY, cleaned)
         return cleaned
+
+
+def _session_to_domain(row: AgentSessionORM) -> FlowSession:
+    return FlowSession(
+        id=row.id,
+        title=row.title,
+        settings=FlowDefaultSettings.model_validate(row.settings_json or {}),
+        memory=FlowProjectMemory.model_validate(row.memory_json or {}),
+        linked_project_id=row.linked_project_id,
+        messages=[FlowChatMessage.model_validate(m) for m in (row.messages_json or [])],
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class FlowSessionRepository:
+    """Flow 模式多轮对话制片会话仓储。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def save(self, flow_session: FlowSession) -> FlowSession:
+        existing = await self.session.get(AgentSessionORM, flow_session.id)
+        settings_data = flow_session.settings.model_dump(mode="json")
+        memory_data = flow_session.memory.model_dump(mode="json")
+        messages_data = [m.model_dump(mode="json") for m in flow_session.messages]
+
+        if existing is None:
+            existing = AgentSessionORM(
+                id=flow_session.id,
+                title=flow_session.title,
+                settings_json=settings_data,
+                memory_json=memory_data,
+                linked_project_id=flow_session.linked_project_id,
+                messages_json=messages_data,
+                created_at=flow_session.created_at,
+                updated_at=utc_now(),
+            )
+            self.session.add(existing)
+        else:
+            existing.title = flow_session.title
+            existing.settings_json = settings_data
+            existing.memory_json = memory_data
+            existing.linked_project_id = flow_session.linked_project_id
+            existing.messages_json = messages_data
+            existing.updated_at = utc_now()
+
+        await self.session.commit()
+        await self.session.refresh(existing)
+        return _session_to_domain(existing)
+
+    async def get(self, session_id: str) -> FlowSession | None:
+        row = await self.session.get(AgentSessionORM, session_id)
+        return _session_to_domain(row) if row else None
+
+    async def list_all(self) -> list[FlowSession]:
+        result = await self.session.execute(
+            select(AgentSessionORM).order_by(desc(AgentSessionORM.updated_at))
+        )
+        return [_session_to_domain(row) for row in result.scalars().all()]
+
+    async def delete(self, session_id: str) -> bool:
+        row = await self.session.get(AgentSessionORM, session_id)
+        if row is None:
+            return False
+        await self.session.delete(row)
+        await self.session.commit()
+        return True
+
+
+def _provider_job_to_domain(row: ProviderJobORM) -> ProviderJobRecord:
+    return ProviderJobRecord(
+        id=row.id,
+        project_id=row.project_id,
+        shot_id=row.shot_id,
+        provider_id=row.provider_id,
+        kind=row.kind,  # type: ignore[arg-type]
+        external_job_id=row.external_job_id,
+        status=row.status,  # type: ignore[arg-type]
+        input_hash=row.input_hash,
+        output_url=row.output_url,
+        output_path=row.output_path,
+        duration_sec=row.duration_sec,
+        cost_cny=row.cost_cny,
+        is_draft=row.is_draft,
+        error_message=row.error_message,
+        request_snapshot=dict(row.request_snapshot_json or {}),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class ProviderJobRepository:
+    """计费模型任务账本与内容指纹缓存仓储。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create(self, record: ProviderJobRecord) -> ProviderJobRecord:
+        row = ProviderJobORM(
+            id=record.id,
+            project_id=record.project_id,
+            shot_id=record.shot_id,
+            provider_id=record.provider_id,
+            kind=record.kind,
+            external_job_id=record.external_job_id,
+            status=record.status,
+            input_hash=record.input_hash,
+            output_url=record.output_url,
+            output_path=record.output_path,
+            duration_sec=record.duration_sec,
+            cost_cny=record.cost_cny,
+            is_draft=record.is_draft,
+            error_message=record.error_message,
+            request_snapshot_json=dict(record.request_snapshot),
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+        )
+        self.session.add(row)
+        await self.session.commit()
+        await self.session.refresh(row)
+        return _provider_job_to_domain(row)
+
+    async def mark_submitted(self, job_id: str, external_job_id: str) -> None:
+        row = await self.session.get(ProviderJobORM, job_id)
+        if row is None:
+            return
+        row.external_job_id = external_job_id
+        row.status = "polling"
+        row.updated_at = utc_now()
+        await self.session.commit()
+
+    async def mark_completed(
+        self,
+        job_id: str,
+        *,
+        external_job_id: str = "",
+        output_url: str,
+        output_path: str,
+        duration_sec: float,
+        cost_cny: float,
+        is_draft: bool = False,
+    ) -> ProviderJobRecord | None:
+        row = await self.session.get(ProviderJobORM, job_id)
+        if row is None:
+            return None
+        if external_job_id:
+            row.external_job_id = external_job_id
+        row.status = "completed"
+        row.output_url = output_url
+        row.output_path = output_path
+        row.duration_sec = duration_sec
+        row.cost_cny = cost_cny
+        row.is_draft = is_draft
+        row.error_message = ""
+        row.updated_at = utc_now()
+        await self.session.commit()
+        await self.session.refresh(row)
+        return _provider_job_to_domain(row)
+
+    async def mark_terminal_error(self, job_id: str, *, status: str, error_message: str) -> None:
+        row = await self.session.get(ProviderJobORM, job_id)
+        if row is None:
+            return
+        row.status = status
+        row.error_message = error_message[:1500]
+        row.updated_at = utc_now()
+        await self.session.commit()
+
+    async def find_cached_completed(self, input_hash: str) -> ProviderJobRecord | None:
+        if not input_hash:
+            return None
+        result = await self.session.execute(
+            select(ProviderJobORM)
+            .where(ProviderJobORM.input_hash == input_hash, ProviderJobORM.status == "completed")
+            .order_by(desc(ProviderJobORM.created_at))
+            .limit(1)
+        )
+        row = result.scalar_one_or_none()
+        return _provider_job_to_domain(row) if row else None
+
+    async def get(self, job_id: str) -> ProviderJobRecord | None:
+        row = await self.session.get(ProviderJobORM, job_id)
+        return _provider_job_to_domain(row) if row else None
+
+    async def list_recent(self, limit: int = 100) -> list[ProviderJobRecord]:
+        result = await self.session.execute(
+            select(ProviderJobORM).order_by(desc(ProviderJobORM.created_at)).limit(limit)
+        )
+        return [_provider_job_to_domain(row) for row in result.scalars().all()]
+
+
+def _open_job_to_domain(row: OpenApiJobORM) -> OpenApiJobRecord:
+    return OpenApiJobRecord(
+        id=row.id,
+        job_type=row.job_type,  # type: ignore[arg-type]
+        project_id=row.project_id,
+        status=row.status,  # type: ignore[arg-type]
+        webhook_url=row.webhook_url,
+        webhook_status=row.webhook_status,  # type: ignore[arg-type]
+        webhook_attempts=row.webhook_attempts,
+        webhook_last_status_code=row.webhook_last_status_code,
+        result=dict(row.result_json or {}),
+        error_message=row.error_message,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class OpenApiJobRepository:
+    """企业开放接口异步任务与 Webhook 投递记录仓储。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create(
+        self,
+        *,
+        job_id: str,
+        job_type: str,
+        project_id: str | None = None,
+        status: str = "queued",
+        webhook_url: str = "",
+        webhook_secret: str = "",
+        request_json: dict[str, Any] | None = None,
+        result_json: dict[str, Any] | None = None,
+    ) -> OpenApiJobRecord:
+        now = utc_now()
+        row = OpenApiJobORM(
+            id=job_id,
+            job_type=job_type,
+            project_id=project_id,
+            status=status,
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+            webhook_status="pending" if webhook_url else "none",
+            request_json=dict(request_json or {}),
+            result_json=dict(result_json or {}),
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(row)
+        await self.session.commit()
+        await self.session.refresh(row)
+        return _open_job_to_domain(row)
+
+    async def update_status(
+        self,
+        job_id: str,
+        *,
+        status: str | None = None,
+        project_id: str | None = None,
+        result_json: dict[str, Any] | None = None,
+        error_message: str | None = None,
+        webhook_status: str | None = None,
+        webhook_attempts: int | None = None,
+        webhook_last_status_code: int | None = None,
+    ) -> OpenApiJobRecord | None:
+        row = await self.session.get(OpenApiJobORM, job_id)
+        if row is None:
+            return None
+        if status is not None:
+            row.status = status
+        if project_id is not None:
+            row.project_id = project_id
+        if result_json is not None:
+            row.result_json = dict(result_json)
+        if error_message is not None:
+            row.error_message = error_message[:1500]
+        if webhook_status is not None:
+            row.webhook_status = webhook_status
+        if webhook_attempts is not None:
+            row.webhook_attempts = webhook_attempts
+        if webhook_last_status_code is not None:
+            row.webhook_last_status_code = webhook_last_status_code
+        row.updated_at = utc_now()
+        await self.session.commit()
+        await self.session.refresh(row)
+        return _open_job_to_domain(row)
+
+    async def get_with_secret(self, job_id: str) -> tuple[OpenApiJobRecord | None, str]:
+        row = await self.session.get(OpenApiJobORM, job_id)
+        if row is None:
+            return None, ""
+        return _open_job_to_domain(row), row.webhook_secret
+
+    async def get(self, job_id: str) -> OpenApiJobRecord | None:
+        row = await self.session.get(OpenApiJobORM, job_id)
+        return _open_job_to_domain(row) if row else None
+
+    async def list_recent(self, limit: int = 100) -> list[OpenApiJobRecord]:
+        result = await self.session.execute(
+            select(OpenApiJobORM).order_by(desc(OpenApiJobORM.created_at)).limit(limit)
+        )
+        return [_open_job_to_domain(row) for row in result.scalars().all()]

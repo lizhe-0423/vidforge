@@ -33,13 +33,6 @@ export function OutputsPage({ projects }: OutputsPageProps) {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-[18px] font-semibold text-[#1D1D1F]">成片库</h1>
-        <p className="text-[12px] text-[#6E6E73] mt-0.5">
-          预览与下载历史生成的主成片、去重变体包及对外分发数据协议
-        </p>
-      </div>
-
       {previewProject?.compose_result && (
         <div className="rounded-[20px] bg-white border border-black/[0.08] p-5 space-y-4 shadow-sm">
           <div className="flex items-center justify-between">
@@ -174,7 +167,7 @@ export function OutputsPage({ projects }: OutputsPageProps) {
               {projects.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-[#8E8E93]">
-                    暂无成片记录，在视频工坊完成合成后将自动展示于此
+                    暂无成片
                   </td>
                 </tr>
               )}

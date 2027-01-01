@@ -3,9 +3,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from vidforge.core.storage import MediaStorage
-from vidforge.domain.schemas import AspectRatio, ShotSpec, VariantOutput
+from vidforge.domain.schemas import AspectRatio, HudTheme, ShotSpec, SubtitleStyle, VariantOutput
+
+AudioMixMode = Literal["mix", "tts_only", "native_only"]
 
 
 @dataclass
@@ -20,6 +23,9 @@ class RenderContext:
     enable_hud_shell: bool = False
     bgm_mood: str = "upbeat"
     use_tts_audio: bool = True
+    audio_mix_mode: AudioMixMode = "mix"
+    subtitle_style: SubtitleStyle = "karaoke_ass"
+    hud_theme: HudTheme = "parts_shop"
 
 
 @dataclass

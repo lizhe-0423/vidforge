@@ -1,6 +1,9 @@
 import type {
+  ComfyUiStatusResponse,
   DictionaryConfig,
   ImageProviderMeta,
+  OpenApiJobRecord,
+  ProviderJobRecord,
   ProviderMeta,
   ProviderTestResult,
   RuntimeModelConfig,
@@ -68,4 +71,13 @@ export const adminApi = {
   /** 删除指定任务记录 */
   deleteProject: (projectId: string) =>
     request<{ deleted: boolean }>(`/projects/${projectId}`, { method: 'DELETE' }),
+  /** 查询计费模型外部任务账本 */
+  listProviderJobs: () => request<ProviderJobRecord[]>('/jobs'),
+  /** 断点续查远端计费任务 */
+  resumeProviderJob: (jobId: string) =>
+    request<ProviderJobRecord>(`/jobs/${jobId}/resume`, { method: 'POST' }),
+  /** 查询企业开放接口任务与 Webhook 日志 */
+  listOpenApiJobs: () => request<OpenApiJobRecord[]>('/open-jobs'),
+  /** 检测外部 ComfyUI 微服务连通性 */
+  getComfyUiStatus: () => request<ComfyUiStatusResponse>('/extensions/comfyui/status'),
 };

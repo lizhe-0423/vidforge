@@ -2,12 +2,21 @@ import type {
   AspectRatio,
   AssetItem,
   AssetKind,
+  AudioMixMode,
+  CarouselDeckResponse,
+  CarouselSlideOutput,
   DictionaryConfig,
   EnhancePromptResponse,
+  FlowDefaultSettings,
+  FlowSession,
+  FlowStreamEvent,
+  HudTheme,
   ImageProviderMeta,
   ProviderMeta,
   ScriptScene,
   ShotSourceType,
+  StudioImageBatchResponse,
+  SubtitleStyle,
   TemplateMeta,
   VideoProject,
   ViralRecipe,
@@ -46,8 +55,9 @@ export const api = {
   listVoices: () => request<VoiceMeta[]>('/voices'),
   /** 读取后台动态分类与语种字典 */
   getDictionaries: () => request<DictionaryConfig>('/dictionaries'),
-  /** 获取全部已入库素材 */
-  listAssets: () => request<AssetItem[]>('/assets'),
+  /** 获取全部已入库素材，支持按对话项目 ID 过滤 */
+  listAssets: (sessionId?: string) =>
+    request<AssetItem[]>(sessionId ? `/assets?session_id=${encodeURIComponent(sessionId)}` : '/assets'),
   /** 获取历史四维拆解热点配方 */
   listRecipes: () => request<ViralRecipe[]>('/recipes'),
   /** 获取全部视频任务 */
@@ -61,6 +71,7 @@ export const api = {
     title: string;
     kind: AssetKind;
     category: string;
+    sessionId?: string;
   }) => {
     const form = new FormData();
     form.append('file', params.file);
@@ -69,12 +80,22 @@ export const api = {
     form.append('title', params.title);
     form.append('kind', params.kind);
     form.append('category', params.category);
+    if (params.sessionId) {
+      form.append('session_id', params.sessionId);
+    }
     return request<AssetItem>('/assets/upload', { method: 'POST', body: form });
   },
 
   /** 删除指定素材 */
   deleteAsset: (assetId: string) =>
     request<{ deleted: boolean }>(`/assets/${assetId}`, { method: 'DELETE' }),
+
+  /** 重命名资产项目分组 */
+  renameAssetGroup: (payload: { old_name: string; new_name: string }) =>
+    request<{ updated: number }>('/assets/groups/rename', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 
   /** 提示词润色扩写助手 */
   enhancePrompt: (payload: {
@@ -262,9 +283,152 @@ export const api = {
       enable_hud_shell?: boolean;
       bgm_mood?: string;
       use_tts_audio?: boolean;
+      audio_mix_mode?: AudioMixMode;
+      subtitle_style?: SubtitleStyle;
+      hud_theme?: HudTheme;
     }
   ) =>
     request<VideoProject>(`/projects/${projectId}/compose`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 获取全部 Flow 对话制片项目 */
+  listFlowSessions: () => request<FlowSession[]>('/flow/sessions'),
+
+  /** 新建 Flow 对话制片项目 */
+  createFlowSession: (payload: {
+    title?: string;
+    knowledge_notes?: string;
+    settings?: Partial<FlowDefaultSettings>;
+  }) =>
+    request<FlowSession>('/flow/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 更新对话项目默认模型与输出设置 */
+  updateFlowSettings: (
+    sessionId: string,
+    payload: Partial<FlowDefaultSettings> & { title?: string; knowledge_notes?: string }
+  ) =>
+    request<FlowSession>(`/flow/sessions/${sessionId}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 删除对话项目 */
+  deleteFlowSession: (sessionId: string) =>
+    request<{ deleted: boolean }>(`/flow/sessions/${sessionId}`, { method: 'DELETE' }),
+
+  /** 流式发送对话消息并实时接收工具步骤与中间产物 */
+  streamFlowMessage: async (
+    sessionId: string,
+    payload: { text: string; attached_asset_ids: string[]; deep_thinking?: boolean },
+    onEvent: (evt: FlowStreamEvent) => void
+  ): Promise<FlowSession | null> => {
+    const res = await fetch(`${API_BASE}/flow/sessions/${sessionId}/messages/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok || !res.body) {
+      const body = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(body.detail || `对话执行失败 ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let latestSession: FlowSession | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split('\n\n');
+      buffer = chunks.pop() || '';
+      for (const chunk of chunks) {
+        const line = chunk
+          .split('\n')
+          .find((l) => l.startsWith('data: '));
+        if (!line) continue;
+        try {
+          const evt = JSON.parse(line.slice(6)) as FlowStreamEvent;
+          onEvent(evt);
+          if (evt.type === 'session_updated' && evt.session) {
+            latestSession = evt.session;
+          }
+          if (evt.type === 'error' && typeof evt.message === 'string') {
+            throw new Error(evt.message);
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message && !err.message.includes('JSON')) {
+            throw err;
+          }
+        }
+      }
+    }
+    return latestSession;
+  },
+
+  /** 将对话沉淀的资产一键推送至四步制片台 */
+  promoteFlowSession: (
+    sessionId: string,
+    payload: { title?: string; language?: string; variant_count?: number }
+  ) =>
+    request<VideoProject>(`/flow/sessions/${sessionId}/promote`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 图片工坊批量生成商业图片 */
+  generateStudioImages: (payload: {
+    prompt: string;
+    style_preset?: string;
+    image_provider_id: string;
+    aspect_ratio: AspectRatio;
+    count: number;
+    reference_asset_ids: string[];
+    project_group: string;
+  }) =>
+    request<StudioImageBatchResponse>('/studio/images', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 图文工坊一键生成多页轮播图文 */
+  generateCarousel: (payload: {
+    topic: string;
+    template_id: string;
+    page_count: number;
+    aspect_ratio: AspectRatio;
+    language: string;
+    image_provider_id: string;
+    reference_asset_ids: string[];
+    project_group: string;
+    overlay_text: boolean;
+  }) =>
+    request<CarouselDeckResponse>('/studio/carousel', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 重绘或修改多页图文中的单页 */
+  redrawCarouselSlide: (payload: {
+    index: number;
+    total_pages: number;
+    role: string;
+    headline: string;
+    body: string;
+    prompt: string;
+    aspect_ratio: AspectRatio;
+    image_provider_id: string;
+    reference_asset_ids: string[];
+    project_group: string;
+    overlay_text: boolean;
+  }) =>
+    request<CarouselSlideOutput>('/studio/carousel/redraw-slide', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

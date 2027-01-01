@@ -10,7 +10,17 @@ from __future__ import annotations
 
 from vidforge.composer.base import RenderArtifact, RenderContext, VideoComposer
 from vidforge.composer.ffmpeg_composer import run_ffmpeg
-from vidforge.composer.graphics import render_hud_shell_overlay, render_subtitle_overlay
+from vidforge.composer.graphics import (
+    render_cinema_bar_subtitle,
+    render_hud_shell_overlay,
+    render_subtitle_overlay,
+)
+from vidforge.composer.subtitle_engine import (
+    allocate_word_timings,
+    build_karaoke_ass_content,
+    ffmpeg_supports_ass_filter,
+    render_karaoke_step_png,
+)
 from vidforge.domain.schemas import VariantOutput
 from vidforge.providers.local_studio import _dimensions
 
@@ -39,6 +49,7 @@ class HudShellDecorator(ComposerDecorator):
             header="REC LIVE STUDIO",
             title=ctx.title,
             pip_box=None,
+            theme=ctx.hud_theme,
         )
 
         out_path = ctx.storage.allocate_path("renders", ".mp4", prefix=f"{ctx.project_id}_hud")
@@ -74,7 +85,7 @@ class HudShellDecorator(ComposerDecorator):
 
 
 class SubtitleOverlayDecorator(ComposerDecorator):
-    """Burns crisp timed per-shot rounded subtitle pills programmatically (zero garbled AI text)."""
+    """程序化字幕烧录层：支持字级高亮 ASS/Pillow 卡点字幕、胶囊字幕与影院字幕（零模型文字乱码）。"""
 
     async def render(self, ctx: RenderContext) -> RenderArtifact:
         artifact = await self._wrapped.render(ctx)
@@ -82,6 +93,42 @@ class SubtitleOverlayDecorator(ComposerDecorator):
             return artifact
 
         width, height = _dimensions(ctx.aspect_ratio)
+
+        # 始终落盘一份标准 ASS 字幕文件（供外部系统二次剪辑或 libass 直接烧录）
+        if ctx.subtitle_style == "karaoke_ass":
+            ass_content = build_karaoke_ass_content(ctx.shots, width, height, style="karaoke_ass")
+            ass_path = ctx.storage.allocate_path("renders", ".ass", prefix=f"{ctx.project_id}_sub")
+            ass_path.write_text(ass_content, encoding="utf-8")
+            if await ffmpeg_supports_ass_filter():
+                out_path = ctx.storage.allocate_path("renders", ".mp4", prefix=f"{ctx.project_id}_sub")
+                escaped_ass = ass_path.resolve().as_posix().replace(":", "\\:").replace("'", "\\'")
+                cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(artifact.master_path),
+                    "-vf",
+                    f"ass='{escaped_ass}',format=yuv420p",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(out_path),
+                ]
+                try:
+                    await run_ffmpeg(cmd)
+                    artifact.master_path = out_path
+                    artifact.master_url = ctx.storage.to_public_url(out_path)
+                    return artifact
+                except Exception:
+                    pass
+
         overlay_inputs: list[tuple[str, float, float]] = []
         cursor = 0.0
         for idx, shot in enumerate(ctx.shots, start=1):
@@ -93,14 +140,40 @@ class SubtitleOverlayDecorator(ComposerDecorator):
             text = (shot.subtitle_text or shot.title).strip()
             if not text:
                 continue
-            png_path = ctx.storage.allocate_path("frames", ".png", prefix=f"{ctx.project_id}_sub{idx}")
-            render_subtitle_overlay(png_path, width, height, text)
-            overlay_inputs.append((str(png_path), start, max(start + 0.1, end - 0.05)))
+
+            if ctx.subtitle_style == "karaoke_ass":
+                timed_words = allocate_word_timings(text, start, shot.duration_sec)
+                # 为防止超长视频滤镜图过大，每个镜头最多采样 4 个关键高亮节拍
+                step = max(1, (len(timed_words) + 3) // 4)
+                word_texts = [tw.text for tw in timed_words]
+                for w_idx in range(0, len(timed_words), step):
+                    seg_start = timed_words[w_idx].start_sec
+                    next_idx = min(len(timed_words) - 1, w_idx + step - 1)
+                    seg_end = timed_words[next_idx].end_sec
+                    png_path = ctx.storage.allocate_path(
+                        "frames", ".png", prefix=f"{ctx.project_id}_sub{idx}_w{w_idx}"
+                    )
+                    render_karaoke_step_png(
+                        png_path,
+                        width,
+                        height,
+                        words=word_texts,
+                        active_index=w_idx,
+                    )
+                    overlay_inputs.append((str(png_path), seg_start, max(seg_start + 0.08, seg_end)))
+            elif ctx.subtitle_style == "cinema_bar":
+                png_path = ctx.storage.allocate_path("frames", ".png", prefix=f"{ctx.project_id}_cin{idx}")
+                render_cinema_bar_subtitle(png_path, width, height, text)
+                overlay_inputs.append((str(png_path), start, max(start + 0.1, end - 0.05)))
+            else:
+                png_path = ctx.storage.allocate_path("frames", ".png", prefix=f"{ctx.project_id}_sub{idx}")
+                render_subtitle_overlay(png_path, width, height, text)
+                overlay_inputs.append((str(png_path), start, max(start + 0.1, end - 0.05)))
 
         if not overlay_inputs:
             return artifact
 
-        cmd: list[str] = ["ffmpeg", "-y", "-i", str(artifact.master_path)]
+        cmd = ["ffmpeg", "-y", "-i", str(artifact.master_path)]
         for png_file, _start, _end in overlay_inputs:
             cmd.extend(["-i", png_file])
 

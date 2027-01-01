@@ -32,6 +32,8 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
   const queryClient = useQueryClient();
   const {
     setActivePage,
+    setStudioTab,
+    setAssetsTab,
     setTemplateId,
     setActiveRecipeId,
     setTargetDurationSec,
@@ -81,7 +83,8 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
     setTargetDurationSec(recipe.estimated_duration_sec);
     setBrief(`套用配方：${recipe.title}，${recipe.hook_type}，${recipe.script_formula}`);
     setActivePage('studio');
-    showToast(`已按 ${recipe.estimated_duration_sec} 秒完整结构带入工坊`);
+    setStudioTab('video');
+    showToast(`已按 ${recipe.estimated_duration_sec} 秒结构带入工坊`);
   };
 
   const handleLocalFilePicked = (file: File | null) => {
@@ -111,27 +114,14 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
 
   return (
     <div className="space-y-6">
-      {/* 出海匠同款极简居中 Hero 导入区 */}
-      <div className="text-center space-y-1.5 pt-1">
-        <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">爆款复刻</h1>
-        <p className="text-[13px] text-[#6E6E73]">
-          导入参考视频，自动拆解镜头、脚本和节奏，不限时长逐段复刻
-        </p>
-      </div>
-
       <div
-        className="rounded-[24px] border border-[#FED7AA] p-6 md:p-7 space-y-4 shadow-[0_2px_12px_rgba(249,115,22,0.06)]"
+        className="rounded-[24px] border border-[#FED7AA] p-6 space-y-4 shadow-[0_2px_12px_rgba(249,115,22,0.06)]"
         style={{
           background:
             'linear-gradient(135deg, #FFFFFF 0%, rgba(255,247,237,0.82) 55%, rgba(255,237,213,0.52) 100%)',
         }}
       >
         <div className="max-w-[560px] mx-auto text-center space-y-4">
-          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/85 border border-[#FED7AA] text-[12px] text-[#9A3412]">
-            <span className="font-semibold text-[#EA580C]">长视频复刻升级</span>
-            <span>自动拆解镜头、脚本和节奏，逐段复刻更可控</span>
-          </div>
-
           <input
             ref={fileInputRef}
             type="file"
@@ -176,7 +166,7 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
               onClick={() => setShowQuickForm((v) => !v)}
               className="inline-flex items-center gap-1 text-[12px] text-[#8E8E93] hover:text-[#EA580C] cursor-pointer"
             >
-              <span>或输入参考链接与时长快速拆解结构</span>
+              <span>输入参考链接拆解</span>
               <ChevronDown
                 className={`w-3.5 h-3.5 transition-transform ${showQuickForm ? 'rotate-180' : ''}`}
               />
@@ -233,12 +223,7 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="w-full max-w-[560px] rounded-[24px] bg-white p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-[15px] font-semibold text-[#1D1D1F]">从素材库选择参考视频</h3>
-                <p className="text-[12px] text-[#6E6E73] mt-0.5">
-                  选中任意已上传视频，自动探测真实时长并完成四维结构拆解
-                </p>
-              </div>
+              <h3 className="text-[15px] font-semibold text-[#1D1D1F]">选择参考视频</h3>
               <button
                 type="button"
                 onClick={() => setShowLibraryModal(false)}
@@ -296,10 +281,11 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
                     onClick={() => {
                       setShowLibraryModal(false);
                       setActivePage('assets');
+                      setAssetsTab('media');
                     }}
                     className="h-9 px-4 rounded-xl bg-white border border-black/[0.1] text-[#1D1D1F] text-[12px] font-medium cursor-pointer"
                   >
-                    前往素材库
+                    前往资产库
                   </button>
                 </div>
               </div>
@@ -308,7 +294,6 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
         </div>
       )}
 
-      {/* 下方双视角导航：出海匠风格 9:16 复刻案例流 vs 深度拆解配方详情 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-4 border-b border-black/[0.06] pb-1">
           <button
@@ -330,14 +315,12 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
               activeTab === 'details' ? 'text-[#1D1D1F]' : 'text-[#8E8E93] hover:text-[#1D1D1F]'
             }`}
           >
-            四维拆解明细 {recipes.length > 0 ? recipes.length : ''}
+            拆解明细 {recipes.length > 0 ? recipes.length : ''}
             {activeTab === 'details' && (
               <span className="absolute left-0 right-0 bottom-[-1px] h-[2px] rounded-full bg-[#1D1D1F]" />
             )}
           </button>
         </div>
-
-        <span className="text-[12px] text-[#8E8E93]">看看参考视频如何拆解并复刻成片</span>
       </div>
 
       {/* Tab 1：出海匠同款 9:16 复刻案例视觉流 */}
@@ -414,11 +397,8 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
           })}
 
           {recipes.length === 0 && (
-            <div className="col-span-full rounded-[20px] bg-white border border-black/[0.06] p-10 text-center space-y-2">
-              <div className="text-[14px] font-medium text-[#1D1D1F]">暂无复刻案例</div>
-              <div className="text-[12px] text-[#8E8E93]">
-                点击上方「本地上传」或「从素材库选择」导入任意参考视频，即可自动生成复刻配方
-              </div>
+            <div className="col-span-full rounded-[20px] bg-white border border-black/[0.06] p-10 text-center text-[13px] text-[#8E8E93]">
+              暂无案例
             </div>
           )}
         </div>
@@ -458,9 +438,6 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
                   关键转化高光瞬间
                 </button>
               </div>
-              <span className="text-[12px] text-[#8E8E93]">
-                已沉淀 {displayedRecipes.length} 套可复用热点配方
-              </span>
             </div>
           )}
 
@@ -622,7 +599,7 @@ export function ClonePage({ recipes, assets, projects }: ClonePageProps) {
 
           {displayedRecipes.length === 0 && (
             <div className="rounded-[20px] bg-white border border-black/[0.06] p-10 text-center text-[13px] text-[#8E8E93]">
-              暂无拆解记录，上传参考视频或点击上方入口即可生成第一份四维热点配方
+              暂无拆解记录
             </div>
           )}
         </div>

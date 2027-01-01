@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Annotated
 
@@ -11,24 +12,40 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vidforge.core.events import event_bus
 from vidforge.core.storage import MediaStorage
-from vidforge.db.session import get_db_session
+from vidforge.db.session import AsyncSessionLocal, get_db_session
 from vidforge.domain.schemas import (
     AddShotRequest,
     AssetItem,
+    CarouselDeckResponse,
+    CarouselSlideOutput,
+    ComfyUiStatusResponse,
+    ComfyUiTaskRequest,
+    ComfyUiTaskResult,
     ComposeProjectRequest,
+    CreateFlowSessionRequest,
     CreateProjectRequest,
     DictionaryConfig,
     EnhancePromptRequest,
     EnhancePromptResponse,
+    FlowSession,
+    GenerateCarouselRequest,
+    GenerateStudioImagesRequest,
     GenerateTtsRequest,
     ImageProviderMeta,
     PolishScriptRequest,
+    PromoteDraftShotRequest,
+    PromoteFlowSessionRequest,
     ProviderMeta,
+    RedrawCarouselSlideRequest,
     RedrawKeyframeRequest,
     RedrawShotRequest,
+    RenameAssetGroupRequest,
+    SendFlowMessageRequest,
     StrategyMeta,
+    StudioImageBatchResponse,
     TemplateMeta,
     UpdateApprovalRequest,
+    UpdateFlowSettingsRequest,
     UpdateScriptRequest,
     UpdateShotRequest,
     VideoProject,
@@ -138,19 +155,22 @@ async def get_dictionaries(facade: FacadeDep) -> DictionaryConfig:
     "/assets",
     response_model=list[AssetItem],
     summary="获取素材库列表",
-    description="按上传时间倒序返回全部参考图、实拍片段及参考视频资产。",
+    description="按创建时间倒序返回全部参考图、实拍片段、参考视频以及对话 Agent 自动回写的生成资产，支持按会话 ID 筛选。",
 )
-async def list_assets(facade: FacadeDep) -> list[AssetItem]:
-    """查询全部已入库素材。"""
+async def list_assets(
+    facade: FacadeDep,
+    session_id: Annotated[str | None, Query(description="可选对话创作项目 ID，仅查询该项目关联资产")] = None,
+) -> list[AssetItem]:
+    """查询已入库素材。"""
 
-    return await facade.list_assets()
+    return await facade.list_assets(session_id=session_id)
 
 
 @router.post(
     "/assets/upload",
     response_model=AssetItem,
     summary="上传并入库新素材",
-    description="接收本地图片或视频文件并登记素材元数据。",
+    description="接收本地图片或视频文件并登记素材元数据，支持绑定至指定对话创作项目。",
 )
 async def upload_asset(
     facade: FacadeDep,
@@ -160,6 +180,7 @@ async def upload_asset(
     title: Annotated[str, Form(description="素材展示标题")],
     kind: Annotated[str, Form(description="素材类型")] = "product_image",
     category: Annotated[str, Form(description="可选分类标签")] = "",
+    session_id: Annotated[str, Form(description="可选所属对话创作项目 ID")] = "",
 ) -> AssetItem:
     """保存上传文件并入库。"""
 
@@ -174,6 +195,7 @@ async def upload_asset(
         file_path=saved_path,
         file_url=public_url,
         category=category,
+        session_id=session_id,
     )
 
 
@@ -192,6 +214,21 @@ async def delete_asset(
     if not deleted:
         raise HTTPException(status_code=404, detail="素材不存在")
     return {"deleted": True}
+
+
+@router.patch(
+    "/assets/groups/rename",
+    summary="重命名资产项目分组",
+    description="将指定项目文件夹下的全部素材批量迁移至新的项目名称。",
+)
+async def rename_asset_group(
+    payload: RenameAssetGroupRequest,
+    facade: FacadeDep,
+) -> dict[str, int]:
+    """重命名项目分组。"""
+
+    updated = await facade.rename_asset_group(payload.old_name, payload.new_name)
+    return {"updated": updated}
 
 
 @router.post(
@@ -580,3 +617,288 @@ async def stream_project_events(
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+# ------------------------------------------------------------------
+# Flow 模式对话制片 Agent 接口组（/api/v1/flow）
+# ------------------------------------------------------------------
+
+
+@router.get(
+    "/flow/sessions",
+    response_model=list[FlowSession],
+    summary="获取对话制片项目列表",
+    description="按最近更新时间倒序返回全部 Flow 模式对话创作项目，含默认模型设定与沉淀资产数。",
+)
+async def list_flow_sessions(facade: FacadeDep) -> list[FlowSession]:
+    """查询全部对话创作项目。"""
+
+    return await facade.list_flow_sessions()
+
+
+@router.post(
+    "/flow/sessions",
+    response_model=FlowSession,
+    summary="新建对话制片项目",
+    description="创建一个独立的对话创作空间，自动继承后台默认生图与视频引擎设置。",
+)
+async def create_flow_session(
+    payload: CreateFlowSessionRequest,
+    facade: FacadeDep,
+) -> FlowSession:
+    """创建新的对话制片空间。"""
+
+    return await facade.create_flow_session(payload)
+
+
+@router.get(
+    "/flow/sessions/{session_id}",
+    response_model=FlowSession,
+    summary="获取单个对话制片项目详情",
+    description="查询指定对话项目的完整消息流、每步工具执行耗时与项目级视觉记忆。",
+)
+async def get_flow_session(
+    session_id: Annotated[str, Path(description="对话项目唯一标识")],
+    facade: FacadeDep,
+) -> FlowSession:
+    """查询单个对话项目。"""
+
+    session = await facade.get_flow_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="对话项目不存在")
+    return session
+
+
+@router.patch(
+    "/flow/sessions/{session_id}/settings",
+    response_model=FlowSession,
+    summary="更新对话项目默认模型与输出设置",
+    description="更新默认生图模型、画幅、输出张数、默认视频模型、时长以及知识库补充要点。",
+)
+async def update_flow_settings(
+    session_id: Annotated[str, Path(description="对话项目唯一标识")],
+    payload: UpdateFlowSettingsRequest,
+    facade: FacadeDep,
+) -> FlowSession:
+    """更新对话空间默认设置。"""
+
+    try:
+        return await facade.update_flow_settings(session_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/flow/sessions/{session_id}",
+    summary="删除对话制片项目",
+    description="移除指定对话制片会话记录。",
+)
+async def delete_flow_session(
+    session_id: Annotated[str, Path(description="对话项目唯一标识")],
+    facade: FacadeDep,
+) -> dict[str, bool]:
+    """删除对话制片项目。"""
+
+    deleted = await facade.delete_flow_session(session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="对话项目不存在")
+    return {"deleted": True}
+
+
+@router.post(
+    "/flow/sessions/{session_id}/messages",
+    response_model=FlowSession,
+    summary="发送对话指令并执行多步工具链",
+    description="接收自然语言指令与附加参考素材，自动完成视觉解析、互补视角出图、视频串联与资产回写。",
+)
+async def send_flow_message(
+    session_id: Annotated[str, Path(description="对话项目唯一标识")],
+    payload: SendFlowMessageRequest,
+    facade: FacadeDep,
+) -> FlowSession:
+    """同步等待并返回完整执行后的对话项目。"""
+
+    try:
+        updated, _ = await facade.send_flow_message(session_id, payload)
+        return updated
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/flow/sessions/{session_id}/messages/stream",
+    summary="流式发送对话指令并实时推送执行进度",
+    description="通过 SSE 流实时输出 Agent 每一步的思考规划、刚生成回写的图片资产以及最终视频结果。",
+)
+async def stream_flow_message(
+    session_id: Annotated[str, Path(description="对话项目唯一标识")],
+    payload: SendFlowMessageRequest,
+) -> StreamingResponse:
+    """SSE 流式执行一轮对话制片任务，独立维护数据库会话生命周期。"""
+
+    queue: asyncio.Queue[dict[str, object] | None] = asyncio.Queue()
+
+    async def _on_event(evt: dict[str, object]) -> None:
+        await queue.put(evt)
+
+    async def _runner() -> None:
+        try:
+            async with AsyncSessionLocal() as db_session:
+                local_facade = VideoForgeFacade(session=db_session, storage=MediaStorage())
+                updated, msg = await local_facade.send_flow_message(
+                    session_id,
+                    payload,
+                    on_event=_on_event,
+                )
+                await queue.put(
+                    {
+                        "type": "session_updated",
+                        "session": updated.model_dump(mode="json"),
+                        "message": msg.model_dump(mode="json"),
+                    }
+                )
+        except Exception as exc:
+            await queue.put({"type": "error", "message": str(exc)})
+        finally:
+            await queue.put(None)
+
+    async def event_generator():
+        task = asyncio.create_task(_runner())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post(
+    "/flow/sessions/{session_id}/promote",
+    response_model=VideoProject,
+    summary="一键转入四步制片工作台",
+    description="将对话中生成并沉淀的高清视频、关键帧与配音一键封装为结构化项目，无缝进入时间轴精剪与矩阵变体导出。",
+)
+async def promote_flow_session(
+    session_id: Annotated[str, Path(description="对话项目唯一标识")],
+    payload: PromoteFlowSessionRequest,
+    facade: FacadeDep,
+) -> VideoProject:
+    """将对话产物提升为四步可视化工坊项目。"""
+
+    try:
+        return await facade.promote_flow_session_to_project(session_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ------------------------------------------------------------------
+# 应用层创作工坊扩展接口：商业图片批量生成 & 多页轮播图文
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/studio/images",
+    response_model=StudioImageBatchResponse,
+    summary="批量生成商业图片与风格场景图",
+    description="结合参考图与所选商业摄影风格配方并发出图，并自动归档至指定项目文件夹。",
+)
+async def generate_studio_images(
+    payload: GenerateStudioImagesRequest,
+    facade: FacadeDep,
+) -> StudioImageBatchResponse:
+    """执行图片工坊批量生图。"""
+
+    try:
+        return await facade.generate_studio_images(payload)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/studio/carousel",
+    response_model=CarouselDeckResponse,
+    summary="一键生成多页轮播图文合集",
+    description="自动规划多页图文结构与配套社媒文案，并发渲染底图并通过代码层叠加高清无乱码标题排版。",
+)
+async def generate_carousel(
+    payload: GenerateCarouselRequest,
+    facade: FacadeDep,
+) -> CarouselDeckResponse:
+    """执行多页图文创作。"""
+
+    try:
+        return await facade.generate_carousel(payload)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/studio/carousel/redraw-slide",
+    response_model=CarouselSlideOutput,
+    summary="重绘或修改多页图文中的单页",
+    description="支持微调单页标题、正文或画面指令并独立重绘该页，无需重做整套图文。",
+)
+async def redraw_carousel_slide(
+    payload: RedrawCarouselSlideRequest,
+    facade: FacadeDep,
+) -> CarouselSlideOutput:
+    """执行图文单页定向重绘。"""
+
+    try:
+        return await facade.redraw_carousel_slide(payload)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/projects/{project_id}/shots/{shot_id}/promote-draft",
+    response_model=VideoProject,
+    summary="将 480p 预演草稿镜头升格为高清成片",
+)
+async def promote_draft_shot(
+    project_id: Annotated[str, Path(description="项目唯一标识")],
+    shot_id: Annotated[str, Path(description="镜头唯一标识")],
+    payload: PromoteDraftShotRequest,
+    facade: FacadeDep,
+) -> VideoProject:
+    try:
+        return await facade.promote_draft_shot(project_id, shot_id, payload)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get(
+    "/extensions/comfyui/status",
+    response_model=ComfyUiStatusResponse,
+    summary="查询外部 ComfyUI 特种扩展微服务状态",
+)
+async def get_comfyui_status(facade: FacadeDep) -> ComfyUiStatusResponse:
+    return await facade.get_comfyui_status()
+
+
+@router.post(
+    "/extensions/comfyui/run",
+    response_model=ComfyUiTaskResult,
+    summary="运行透明去背、结构重绘或 3D 多视角特种预处理任务",
+)
+async def run_comfyui_task(
+    payload: ComfyUiTaskRequest,
+    facade: FacadeDep,
+) -> ComfyUiTaskResult:
+    try:
+        return await facade.run_comfyui_task(payload)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

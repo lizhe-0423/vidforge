@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from vidforge.api.admin_routes import admin_router
+from vidforge.api.open_routes import open_router
 from vidforge.api.routes import router as api_router
 from vidforge.core.storage import MediaStorage
 from vidforge.db.session import init_db
@@ -22,6 +23,10 @@ OPENAPI_TAGS = [
     {
         "name": "后台管理接口",
         "description": "面向独立后台管理站（apps/admin），提供模型引擎凭证配置与上下架、母版规范覆盖、全局动态分类字典维护以及任务审计清理。",
+    },
+    {
+        "name": "企业开放接口",
+        "description": "面向企业知识库与海外获客矩阵平台（/api/open/v1），提供鉴权异步视频、商业主图、多页图文生成及 HMAC-SHA256 签名 Webhook 回调。",
     },
 ]
 
@@ -64,6 +69,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(api_router)
     app.include_router(admin_router)
+    app.include_router(open_router)
 
     storage = MediaStorage()
     app.mount("/storage", StaticFiles(directory=str(storage.base_dir)), name="storage")
