@@ -20,6 +20,56 @@ async def run_ffmpeg(cmd: list[str]) -> None:
         raise RuntimeError(f"FFmpeg render error: {stderr.decode(errors='ignore')[-500:]}")
 
 
+async def probe_video_qa(video_path: Path) -> dict[str, object]:
+    """借鉴 OpenMontage 后置自检：用 ffprobe 校验成片流完整性、分辨率、时长与音轨状态。"""
+
+    if not video_path.exists():
+        return {"passed": False, "notes": "输出文件不存在"}
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,width,height,r_frame_rate:format=duration,size",
+        "-of",
+        "json",
+        str(video_path),
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, _ = await proc.communicate()
+    if proc.returncode != 0:
+        return {"passed": False, "notes": "ffprobe 校验失败"}
+
+    import json
+
+    try:
+        info = json.loads(stdout.decode(errors="ignore"))
+    except json.JSONDecodeError:
+        return {"passed": False, "notes": "无法解析媒体封装信息"}
+
+    streams = info.get("streams") or []
+    fmt = info.get("format") or {}
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    duration = round(float(fmt.get("duration") or 0.0), 2)
+    size_mb = round(int(fmt.get("size") or video_path.stat().st_size) / (1024 * 1024), 2)
+    width = int(v_stream.get("width") or 0) if v_stream else 0
+    height = int(v_stream.get("height") or 0) if v_stream else 0
+    passed = bool(v_stream and width >= 256 and height >= 256 and duration > 0.5)
+    return {
+        "passed": passed,
+        "resolution": f"{width}x{height}",
+        "has_audio": has_audio,
+        "duration_sec": duration,
+        "file_size_mb": size_mb,
+        "notes": "音视频流与封装自检通过" if passed else "视频流异常或时长不足",
+    }
+
+
 async def extract_last_frame(video_path: Path, output_path: Path) -> Path | None:
     """毫秒级抽取视频最后一帧为 PNG，用于长片「上一镜尾帧 → 下一镜首帧」连续接力。"""
 

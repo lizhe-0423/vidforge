@@ -785,3 +785,69 @@ async def test_p2_karaoke_ass_hud_themes_and_comfyui_isolated_worker(tmp_path: P
             source_path=src_img,
         )
         assert mode == "local_fallback" and out_p.exists() and out_p.stat().st_size > 500
+
+
+@pytest.mark.asyncio
+async def test_absorbed_sidechain_ducking_ffprobe_qa_and_brand_kit_schema(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from vidforge.composer.ffmpeg_composer import probe_video_qa
+    from vidforge.domain.schemas import BrandKitItem, ShotSpec
+    from vidforge.providers.base import VideoGenerationRequest
+
+    storage = MediaStorage(base_dir=tmp_path)
+    local_vid = ProviderRegistry.create("local_studio", storage=storage, credentials={})
+    vid_res = await local_vid.generate(
+        VideoGenerationRequest(shot_id="duck_s1", prompt="test", duration_sec=2.5, aspect_ratio="9:16")
+    )
+    shot = ShotSpec(
+        id="duck_s1",
+        index=1,
+        title="侧链避让验证",
+        role="开场",
+        source_type="ai_i2v",
+        strategy_id="reference_i2v",
+        duration_sec=2.5,
+        prompt="test",
+        narration="人声配音自动压低背景音乐",
+        subtitle_text="人声自动避让配乐",
+        video_path=str(vid_res.video_path),
+        video_url=vid_res.video_url,
+        status="ready",
+    )
+
+    composer = build_composer_chain(BaseFFmpegComposer())
+    artifact = await composer.render(
+        RenderContext(
+            project_id="prj_duck_test",
+            title="侧链避让测试",
+            aspect_ratio="9:16",
+            shots=[shot],
+            storage=storage,
+            variant_count=1,
+            burn_subtitles=False,
+            enable_hud_shell=False,
+            bgm_mood="upbeat",
+        )
+    )
+    assert artifact.master_path.exists()
+
+    qa = await probe_video_qa(artifact.master_path)
+    assert qa["passed"] is True
+    assert qa["has_audio"] is True
+    assert qa["resolution"] == "720x1280"
+
+    now = datetime.now(UTC)
+    kit = BrandKitItem(
+        id="kit_test_1",
+        name="STEAM 电子科教积木",
+        visual_style="影棚商业写实风格",
+        color_palette=["#1D1D1F", "#F97316", "#F6F5FC"],
+        selling_points=["磁吸快拼", "声光电路"],
+        forbidden_words=["全网最低"],
+        anchor_asset_ids=["ast_1", "ast_2"],
+        default_aspect_ratio="9:16",
+        created_at=now,
+        updated_at=now,
+    )
+    assert kit.name == "STEAM 电子科教积木" and len(kit.color_palette) == 3

@@ -204,6 +204,15 @@ export function StoryboardKeyframeStep({
                       >
                         镜 {shot.index} · {shot.act}
                       </span>
+                      {shot.camera_parent_shot_id ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 shrink-0">
+                          承接镜 {shots.find((p) => p.id === shot.camera_parent_shot_id)?.index ?? ''}
+                        </span>
+                      ) : shot.keyframe_url ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-700 shrink-0">
+                          主锚点
+                        </span>
+                      ) : null}
                       {shot.chain_from_previous && shot.index > 1 && (
                         <span
                           title="自动承接上一镜尾帧"

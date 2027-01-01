@@ -21,12 +21,13 @@ import vidforge.templates  # noqa: F401
 from vidforge.agent.consistency import BestImageSelector, ReferenceImageSelector
 from vidforge.agent.flow_agent import FlowDirectorAgent
 from vidforge.composer.base import RenderContext
-from vidforge.composer.ffmpeg_composer import BaseFFmpegComposer, extract_last_frame
+from vidforge.composer.ffmpeg_composer import BaseFFmpegComposer, extract_last_frame, probe_video_qa
 from vidforge.composer.graphics import render_carousel_slide_card
 from vidforge.core.events import event_bus
 from vidforge.core.storage import MediaStorage
 from vidforge.db.repository import (
     AssetRepository,
+    BrandKitRepository,
     FlowSessionRepository,
     OpenApiJobRepository,
     ProjectRepository,
@@ -39,6 +40,7 @@ from vidforge.decorators.provider_decorators import build_provider_chain
 from vidforge.domain.schemas import (
     AddShotRequest,
     AssetItem,
+    BrandKitItem,
     CarouselDeckResponse,
     CarouselSlideOutput,
     ComfyUiStatusResponse,
@@ -46,9 +48,11 @@ from vidforge.domain.schemas import (
     ComfyUiTaskResult,
     ComposeProjectRequest,
     ComposeResult,
+    CreateBrandKitRequest,
     CreateFlowSessionRequest,
     CreateProjectRequest,
     DictionaryConfig,
+    EngineRecommendation,
     EnhancePromptRequest,
     EnhancePromptResponse,
     FlowChatMessage,
@@ -80,6 +84,7 @@ from vidforge.domain.schemas import (
     StudioImageBatchResponse,
     TemplateConfigOverride,
     TemplateMeta,
+    UpdateBrandKitRequest,
     UpdateFlowSettingsRequest,
     UpdateScriptRequest,
     UpdateShotRequest,
@@ -126,6 +131,7 @@ class VideoForgeFacade:
         self.config_repo = RuntimeConfigRepository(session)
         self.provider_jobs_repo = ProviderJobRepository(session)
         self.open_jobs_repo = OpenApiJobRepository(session)
+        self.brand_kits_repo = BrandKitRepository(session)
 
     async def list_templates(self, *, include_disabled: bool = False) -> list[TemplateMeta]:
         overrides = await self.config_repo.get_template_overrides()
@@ -330,9 +336,14 @@ class VideoForgeFacade:
         return await self.recipes_repo.delete(recipe_id)
 
     async def create_and_plan_project(self, req: CreateProjectRequest) -> VideoProject:
+        kit = await self.brand_kits_repo.get(req.brand_kit_id) if req.brand_kit_id else None
+        raw_asset_ids: list[str] = list(req.asset_ids)
+        if kit is not None:
+            raw_asset_ids.extend(kit.anchor_asset_ids)
+        merged_asset_ids = list(dict.fromkeys(raw_asset_ids))
         assets = (
-            await self.assets_repo.get_by_ids(req.asset_ids)
-            if req.asset_ids
+            await self.assets_repo.get_by_ids(merged_asset_ids)
+            if merged_asset_ids
             else await self.assets_repo.list_all()
         )
         recipe = await self.recipes_repo.get(req.recipe_id) if req.recipe_id else None
@@ -341,7 +352,16 @@ class VideoForgeFacade:
         overrides = await self.config_repo.get_template_overrides()
         tpl_override = overrides.get(req.template_id, {})
         system_prompt = str(tpl_override.get("system_prompt") or "").strip()
-        effective_brief = f"{system_prompt}\n{req.brief}".strip() if system_prompt else req.brief
+        kit_clause = ""
+        if kit is not None:
+            pts = "、".join(kit.selling_points[:5])
+            ban = "、".join(kit.forbidden_words[:5])
+            kit_clause = f"视觉风格锁定：{kit.visual_style}。"
+            if pts:
+                kit_clause += f"核心卖点：{pts}。"
+            if ban:
+                kit_clause += f"严禁出现词汇：{ban}。"
+        effective_brief = "\n".join(x for x in (system_prompt, kit_clause, req.brief) if x).strip()
 
         storyboard = template.build_storyboard(
             brief=effective_brief,
@@ -894,6 +914,7 @@ class VideoForgeFacade:
             hud_theme=req.hud_theme,
         )
         artifact = await composer.render(render_ctx)
+        render_qa = await probe_video_qa(artifact.master_path)
         elapsed = round(time.perf_counter() - started, 2)
 
         export_manifest = {
@@ -904,6 +925,7 @@ class VideoForgeFacade:
             "language": project.language,
             "master_video_url": artifact.master_url,
             "duration_sec": artifact.duration_sec,
+            "render_qa": render_qa,
             "captions": [s.subtitle_text for s in project.storyboard.shots],
             "variants": [
                 {
@@ -1253,17 +1275,27 @@ class VideoForgeFacade:
             storage=self.storage,
             credentials=creds,
         )
-        ref_assets = await self.assets_repo.get_by_ids(req.reference_asset_ids)
+        kit = await self.brand_kits_repo.get(req.brand_kit_id) if req.brand_kit_id else None
+        raw_ref_ids: list[str] = list(req.reference_asset_ids)
+        if kit is not None:
+            raw_ref_ids.extend(kit.anchor_asset_ids)
+        merged_ref_ids = list(dict.fromkeys(raw_ref_ids))
+        ref_assets = await self.assets_repo.get_by_ids(merged_ref_ids)
         ref_selector = ReferenceImageSelector(creds)
         best_selector = BestImageSelector(creds)
-        num_candidates = 2 if (best_of_n or bool(creds.get("enable_best_of_n_keyframes", False))) else 1
-        sel = await ref_selector.select(assets=ref_assets, prompt=req.prompt, max_refs=4)
+        use_transparent = transparent_background or req.transparent_background
+        use_best = best_of_n or req.best_of_n or bool(creds.get("enable_best_of_n_keyframes", False))
+        num_candidates = 2 if use_best else 1
+        enriched_prompt = (
+            f"{req.prompt}。视觉风格严格遵循：{kit.visual_style}" if kit else req.prompt
+        )
+        sel = await ref_selector.select(assets=ref_assets, prompt=enriched_prompt, max_refs=4)
         ref_paths = sel.selected_paths or [Path(a.file_path) for a in ref_assets if Path(a.file_path).exists()][:6]
         style_label = IMAGE_STYLE_PRESETS.get(req.style_preset, ("", ""))[0]
-        group_name = req.project_group.strip() or "图片创作"
+        group_name = req.project_group.strip() or (kit.name if kit else "图片创作")
 
         async def _gen_one(idx: int):
-            compiled = compile_studio_image_prompt(sel.compiled_prompt or req.prompt, req.style_preset, idx)
+            compiled = compile_studio_image_prompt(sel.compiled_prompt or enriched_prompt, req.style_preset, idx)
             res = await best_selector.generate_best(
                 provider=provider,
                 request=KeyframeRequest(
@@ -1274,7 +1306,7 @@ class VideoForgeFacade:
                     version=idx,
                     title=style_label or req.prompt.strip()[:16],
                     act=style_label,
-                    transparent_background=transparent_background,
+                    transparent_background=use_transparent,
                     num_candidates=num_candidates,
                 ),
                 num_candidates=num_candidates,
@@ -1627,4 +1659,105 @@ class VideoForgeFacade:
             mode=mode,
             output_asset=saved_asset,
             note=note,
+        )
+
+    # ------------------------------------------------------------------
+    # 主体定妆与品牌风格卡（Brand Kits）及智能引擎推荐（借鉴 Loomic / OpenMontage）
+    # ------------------------------------------------------------------
+
+    async def list_brand_kits(self) -> list[BrandKitItem]:
+        return await self.brand_kits_repo.list_all()
+
+    async def create_brand_kit(self, req: CreateBrandKitRequest) -> BrandKitItem:
+        now = datetime.now(UTC)
+        kit = BrandKitItem(
+            id=f"kit_{uuid.uuid4().hex[:10]}",
+            name=req.name.strip(),
+            visual_style=req.visual_style.strip() or "影棚商业写实风格",
+            color_palette=[c.strip() for c in req.color_palette if c.strip()][:5]
+            or ["#1D1D1F", "#F97316", "#F6F5FC"],
+            selling_points=[s.strip() for s in req.selling_points if s.strip()][:10],
+            forbidden_words=[w.strip() for w in req.forbidden_words if w.strip()][:10],
+            anchor_asset_ids=list(dict.fromkeys(req.anchor_asset_ids)),
+            default_aspect_ratio=req.default_aspect_ratio,
+            created_at=now,
+            updated_at=now,
+        )
+        return await self.brand_kits_repo.save(kit)
+
+    async def update_brand_kit(self, kit_id: str, req: UpdateBrandKitRequest) -> BrandKitItem:
+        existing = await self.brand_kits_repo.get(kit_id)
+        if existing is None:
+            raise ValueError(f"定妆风格卡不存在: {kit_id}")
+        patch = req.model_dump(exclude_none=True)
+        updated = existing.model_copy(update=patch)
+        return await self.brand_kits_repo.save(updated)
+
+    async def delete_brand_kit(self, kit_id: str) -> bool:
+        return await self.brand_kits_repo.delete(kit_id)
+
+    async def recommend_engines(self, intent: str = "matrix_batch") -> EngineRecommendation:
+        """基于任务意图与已就绪凭证的多维评分推荐器（借鉴 OpenMontage 路由矩阵）。"""
+
+        img_providers = await self.list_image_providers(include_disabled=False)
+        vid_providers = await self.list_providers(include_disabled=False)
+        img_map = {p.id: p for p in img_providers}
+        vid_map = {p.id: p for p in vid_providers}
+
+        preference: dict[str, tuple[list[str], list[str], str]] = {
+            "ecommerce_cutout": (
+                ["seedream_55", "nano_banana_3", "openrouter_nano_banana_3", "local_image"],
+                ["seedance_25", "omni_12_flash", "veo_31_fast", "local_studio"],
+                "电商透明底与主体还原优先选择 Seedream 5.5 与多图锁定视频引擎",
+            ),
+            "long_cinematic": (
+                ["nano_banana_3", "openrouter_nano_banana_3", "seedream_55", "local_image"],
+                ["seedance_26", "omni_12_flash", "openrouter_happywan", "openrouter_omni_12", "local_studio"],
+                "长镜头连贯叙事优先选择支持 15 至 30 秒原生长镜头的视频引擎",
+            ),
+            "matrix_batch": (
+                ["seedream_45", "seedream_55", "nano_banana", "local_image"],
+                ["veo_31_lite", "openrouter_veo_31_lite", "seedance_25", "local_studio"],
+                "矩阵大批量铺量优先平衡单条成本与出片稳定性",
+            ),
+            "multi_angle_3d": (
+                ["nano_banana_3", "openrouter_nano_banana_3", "seedream_55", "local_image"],
+                ["omni_12_flash", "openrouter_omni_12", "seedance_25", "local_studio"],
+                "工业件与多视角 360 度环绕优先选择支持 14 图参考与高物理一致性的组合",
+            ),
+            "english_infographic": (
+                ["openrouter_gpt_image_2", "nano_banana_3", "seedream_55", "local_image"],
+                ["veo_31_fast", "omni_12_flash", "local_studio"],
+                "海外英文图文与信息图优先选择英文文字排版表现突出的图像引擎",
+            ),
+        }
+        img_prefs, vid_prefs, reason = preference.get(intent, preference["matrix_batch"])
+
+        def _pick_img() -> ImageProviderMeta:
+            for pid in img_prefs:
+                if pid in img_map and img_map[pid].configured:
+                    return img_map[pid]
+            for pid in img_prefs:
+                if pid in img_map:
+                    return img_map[pid]
+            return img_providers[0]
+
+        def _pick_vid() -> ProviderMeta:
+            for pid in vid_prefs:
+                if pid in vid_map and vid_map[pid].configured:
+                    return vid_map[pid]
+            for pid in vid_prefs:
+                if pid in vid_map:
+                    return vid_map[pid]
+            return vid_providers[0]
+
+        chosen_img = _pick_img()
+        chosen_vid = _pick_vid()
+        return EngineRecommendation(
+            intent=intent,
+            image_provider_id=chosen_img.id,
+            image_provider_name=chosen_img.name,
+            video_provider_id=chosen_vid.id,
+            video_provider_name=chosen_vid.name,
+            reason=reason,
         )

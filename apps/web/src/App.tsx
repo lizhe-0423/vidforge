@@ -4,6 +4,8 @@ import { api } from './api/client';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { AssetsPage } from './pages/AssetsPage';
+import { BrandKitsPage } from './pages/BrandKitsPage';
+import { CanvasStudioPage } from './pages/CanvasStudioPage';
 import { CarouselStudioPage } from './pages/CarouselStudioPage';
 import { ClonePage } from './pages/ClonePage';
 import { FlowPage } from './pages/FlowPage';
@@ -24,6 +26,7 @@ export default function App() {
   const voicesQuery = useQuery({ queryKey: ['voices'], queryFn: api.listVoices });
   const dictQuery = useQuery({ queryKey: ['dictionaries'], queryFn: api.getDictionaries });
   const assetsQuery = useQuery({ queryKey: ['assets'], queryFn: () => api.listAssets() });
+  const brandKitsQuery = useQuery({ queryKey: ['brand-kits'], queryFn: api.listBrandKits });
   const recipesQuery = useQuery({ queryKey: ['recipes'], queryFn: api.listRecipes });
   const projectsQuery = useQuery({
     queryKey: ['projects'],
@@ -43,6 +46,7 @@ export default function App() {
   const voices = voicesQuery.data ?? [];
   const dictionaries = dictQuery.data ?? { asset_categories: [], languages: ['中文', 'English'] };
   const assets = assetsQuery.data ?? [];
+  const brandKits = brandKitsQuery.data ?? [];
   const recipes = recipesQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
   const inProjectWorkspace = activePage === 'studio' && Boolean(activeProjectId);
@@ -59,7 +63,7 @@ export default function App() {
             activePage === 'flow'
               ? 'flex-1 w-full min-w-0'
               : `flex-1 w-full mx-auto px-4 md:px-6 py-5 ${
-                  inProjectWorkspace ? 'max-w-[1260px]' : 'max-w-[1060px]'
+                  inProjectWorkspace || studioTab === 'canvas' ? 'max-w-[1280px]' : 'max-w-[1060px]'
                 }`
           }
         >
@@ -84,13 +88,19 @@ export default function App() {
                 voices={voices}
               />
             ) : studioTab === 'image' ? (
-              <ImageStudioPage assets={assets} imageProviders={imageProviders} />
+              <ImageStudioPage
+                assets={assets}
+                imageProviders={imageProviders}
+                brandKits={brandKits}
+              />
             ) : studioTab === 'carousel' ? (
               <CarouselStudioPage
                 assets={assets}
                 imageProviders={imageProviders}
                 languages={dictionaries.languages}
               />
+            ) : studioTab === 'canvas' ? (
+              <CanvasStudioPage assets={assets} imageProviders={imageProviders} />
             ) : (
               <ClonePage recipes={recipes} assets={assets} projects={projects} />
             ))}
@@ -98,6 +108,8 @@ export default function App() {
           {activePage === 'assets' &&
             (assetsTab === 'media' ? (
               <AssetsPage assets={assets} categories={dictionaries.asset_categories} />
+            ) : assetsTab === 'kits' ? (
+              <BrandKitsPage kits={brandKits} assets={assets} />
             ) : (
               <OutputsPage projects={projects} />
             ))}

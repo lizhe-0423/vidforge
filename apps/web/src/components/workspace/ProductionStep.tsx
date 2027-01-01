@@ -7,6 +7,7 @@ import {
   Mic,
   Play,
   RotateCw,
+  Sparkles,
   Volume2,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -20,9 +21,11 @@ interface ProductionStepProps {
   isGeneratingTts: boolean;
   redrawingShotId: string | null;
   synthesizingShotId: string | null;
+  promotingShotId?: string | null;
   onGenerateAllVideos: () => void;
   onGenerateAllTts: (voiceId: string) => void;
   onRedrawShot: (shotId: string) => void;
+  onPromoteDraftShot?: (shotId: string) => void;
   onRedrawShotTts: (shotId: string, voiceId: string) => void;
   onNextStep: () => void;
 }
@@ -34,9 +37,11 @@ export function ProductionStep({
   isGeneratingTts,
   redrawingShotId,
   synthesizingShotId,
+  promotingShotId = null,
   onGenerateAllVideos,
   onGenerateAllTts,
   onRedrawShot,
+  onPromoteDraftShot,
   onRedrawShotTts,
   onNextStep,
 }: ProductionStepProps) {
@@ -144,8 +149,21 @@ export function ProductionStep({
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] text-[#8E8E93] tabular-nums">
-                    {shot.duration_sec}s · v{shot.version}
+                  <span className="text-[11px] text-[#8E8E93] tabular-nums inline-flex items-center gap-1.5">
+                    {shot.qa && (
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                          shot.qa.passed
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        质检 {Math.round(shot.qa.score * 100)}
+                      </span>
+                    )}
+                    <span>
+                      {shot.duration_sec}s · v{shot.version}
+                    </span>
                   </span>
                 </div>
 
@@ -243,16 +261,31 @@ export function ProductionStep({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-black/[0.05]">
+              <div className="pt-2 border-t border-black/[0.05] flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={isShotRedrawing}
                   onClick={() => onRedrawShot(shot.id)}
-                  className="w-full h-7 rounded-lg bg-[#FAFAFC] hover:bg-[#FFF4ED] border border-black/[0.08] text-[11px] font-medium text-[#1D1D1F] hover:text-[#EA580C] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
+                  className="flex-1 h-7 rounded-lg bg-[#FAFAFC] hover:bg-[#FFF4ED] border border-black/[0.08] text-[11px] font-medium text-[#1D1D1F] hover:text-[#EA580C] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
                 >
                   <RotateCw className="w-3 h-3" />
                   <span>{shot.video_url ? '重抽此镜视频' : '单独生成此镜'}</span>
                 </button>
+                {shot.is_draft && shot.external_job_id && onPromoteDraftShot && (
+                  <button
+                    type="button"
+                    disabled={promotingShotId === shot.id}
+                    onClick={() => onPromoteDraftShot(shot.id)}
+                    className="h-7 px-2.5 rounded-lg bg-[#FFF4ED] hover:bg-[#FFEDD5] border border-[#FDBA74] text-[11px] font-semibold text-[#EA580C] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    {promotingShotId === shot.id ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    <span>升格高清</span>
+                  </button>
+                )}
               </div>
             </div>
           );

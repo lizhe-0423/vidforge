@@ -1,15 +1,18 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  Box,
   Check,
   Film,
   FolderOpen,
+  Grid2x2,
   Image as ImageIcon,
   Loader2,
   MessageSquare,
   Mic,
   Pencil,
   Plus,
+  Scissors,
   Search,
   Trash2,
   Upload,
@@ -19,7 +22,7 @@ import { useMemo, useRef, useState } from 'react';
 
 import { api } from '../api/client';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { AssetItem } from '../types/vidforge';
+import type { AssetItem, ComfyWorkflowType } from '../types/vidforge';
 
 interface AssetsPageProps {
   assets: AssetItem[];
@@ -88,6 +91,7 @@ export function AssetsPage({ assets }: AssetsPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [isUploading, setIsUploading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [enhancingId, setEnhancingId] = useState<string | null>(null);
 
   const folders = useMemo<ProjectFolder[]>(() => {
     const map = new Map<string, AssetItem[]>();
@@ -127,6 +131,24 @@ export function AssetsPage({ assets }: AssetsPageProps) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['assets'] });
       showToast('已删除');
+    },
+  });
+
+  const enhanceMutation = useMutation({
+    mutationFn: ({ asset, wf }: { asset: AssetItem; wf: ComfyWorkflowType }) =>
+      api.runComfyUiTask({
+        workflow_type: wf,
+        source_asset_id: asset.id,
+        project_group: asset.group_name,
+      }),
+    onSuccess: (res) => {
+      setEnhancingId(null);
+      queryClient.invalidateQueries({ queryKey: ['assets'] });
+      showToast(`已生成「${res.output_asset.title}」并归档`);
+    },
+    onError: (err: Error) => {
+      setEnhancingId(null);
+      showToast(err.message);
     },
   });
 
@@ -307,6 +329,47 @@ export function AssetsPage({ assets }: AssetsPageProps) {
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
+
+              {isImageAsset(asset) && (
+                <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-2 inset-x-2 flex items-center justify-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={enhancingId === asset.id}
+                    onClick={() => {
+                      setEnhancingId(asset.id);
+                      enhanceMutation.mutate({ asset, wf: 'remove_background' });
+                    }}
+                    className="h-6 px-2 rounded-full bg-black/70 hover:bg-[#F97316] backdrop-blur-sm text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Scissors className="w-2.5 h-2.5" />
+                    <span>去背</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={enhancingId === asset.id}
+                    onClick={() => {
+                      setEnhancingId(asset.id);
+                      enhanceMutation.mutate({ asset, wf: 'image_to_3d_turntable' });
+                    }}
+                    className="h-6 px-2 rounded-full bg-black/70 hover:bg-[#6366F1] backdrop-blur-sm text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Grid2x2 className="w-2.5 h-2.5" />
+                    <span>多视角</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={enhancingId === asset.id}
+                    onClick={() => {
+                      setEnhancingId(asset.id);
+                      enhanceMutation.mutate({ asset, wf: 'depth_control_render' });
+                    }}
+                    className="h-6 px-2 rounded-full bg-black/70 hover:bg-emerald-600 backdrop-blur-sm text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Box className="w-2.5 h-2.5" />
+                    <span>重绘</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="p-2.5 flex items-center justify-between gap-2">

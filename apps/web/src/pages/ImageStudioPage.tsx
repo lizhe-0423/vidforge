@@ -2,11 +2,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Download,
   FolderOpen,
+  Grid2x2,
   Image as ImageIcon,
   Loader2,
   Maximize2,
   MessageSquare,
+  Palette,
   Plus,
+  Scissors,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -18,6 +21,8 @@ import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type {
   AspectRatio,
   AssetItem,
+  BrandKitItem,
+  ComfyWorkflowType,
   ImageProviderMeta,
   StudioImageBatchResponse,
 } from '../types/vidforge';
@@ -25,6 +30,7 @@ import type {
 interface ImageStudioPageProps {
   assets: AssetItem[];
   imageProviders: ImageProviderMeta[];
+  brandKits?: BrandKitItem[];
 }
 
 interface ImageStylePreset {
@@ -121,28 +127,55 @@ const STYLE_PRESETS: ImageStylePreset[] = [
 
 const CATEGORIES = ['全部', '主图', '细节', '结构', '场景'] as const;
 
-export function ImageStudioPage({ assets, imageProviders }: ImageStudioPageProps) {
+export function ImageStudioPage({
+  assets,
+  imageProviders,
+  brandKits = [],
+}: ImageStudioPageProps) {
   const queryClient = useQueryClient();
   const { setActivePage, setActiveFlowSessionId, showToast } = useWorkspaceStore();
 
   const [prompt, setPrompt] = useState('');
   const [selectedStyle, setSelectedStyle] = useState<string>('pure_white');
+  const [selectedKitId, setSelectedKitId] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<(typeof CATEGORIES)[number]>('全部');
-  const [providerId, setProviderId] = useState(imageProviders[0]?.id || 'local_image');
+  const availableProviders = useMemo(() => {
+    if (imageProviders.some((p) => p.id === 'local_image')) return imageProviders;
+    return [
+      {
+        id: 'local_image',
+        name: '本地首帧渲染',
+        vendor: 'VidForge',
+        tagline: '免密钥秒出预览图',
+        badge: '内置',
+        price_per_image_cny: 0,
+        configured: true,
+        enabled: true,
+      },
+      ...imageProviders,
+    ];
+  }, [imageProviders]);
+
+  const [providerId, setProviderId] = useState(
+    () => availableProviders.find((p) => p.configured)?.id || 'local_image'
+  );
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('1:1');
   const [count, setCount] = useState(2);
+  const [transparentBg, setTransparentBg] = useState(false);
+  const [bestOfN, setBestOfN] = useState(false);
   const [projectGroup, setProjectGroup] = useState('图片创作');
   const [refIds, setRefIds] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [enhancingAssetId, setEnhancingAssetId] = useState<string | null>(null);
   const [latestBatch, setLatestBatch] = useState<StudioImageBatchResponse | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (imageProviders.length > 0 && !imageProviders.some((p) => p.id === providerId)) {
-      setProviderId(imageProviders[0].id);
+    if (availableProviders.length > 0 && !availableProviders.some((p) => p.id === providerId)) {
+      setProviderId(availableProviders.find((p) => p.configured)?.id || availableProviders[0].id);
     }
-  }, [imageProviders, providerId]);
+  }, [availableProviders, providerId]);
 
   const existingGroups = useMemo(() => {
     const set = new Set<string>(['图片创作']);
@@ -166,6 +199,41 @@ export function ImageStudioPage({ assets, imageProviders }: ImageStudioPageProps
     },
     onError: (err: Error) => showToast(err.message),
   });
+
+  const enhanceMutation = useMutation({
+    mutationFn: ({ asset, wf }: { asset: AssetItem; wf: ComfyWorkflowType }) =>
+      api.runComfyUiTask({
+        workflow_type: wf,
+        source_asset_id: asset.id,
+        project_group: asset.group_name || projectGroup,
+      }),
+    onSuccess: (res) => {
+      setEnhancingAssetId(null);
+      queryClient.invalidateQueries({ queryKey: ['assets'] });
+      setLatestBatch((prev) =>
+        prev
+          ? { ...prev, assets: [res.output_asset, ...prev.assets] }
+          : { style_preset: '', elapsed_sec: 0.5, assets: [res.output_asset] }
+      );
+      showToast(`已生成「${res.output_asset.title}」并归档`);
+    },
+    onError: (err: Error) => {
+      setEnhancingAssetId(null);
+      showToast(err.message);
+    },
+  });
+
+  const handleApplyBrandKit = (kitId: string) => {
+    setSelectedKitId(kitId);
+    const kit = brandKits.find((k) => k.id === kitId);
+    if (!kit) return;
+    if (kit.anchor_asset_ids.length > 0) {
+      setRefIds(kit.anchor_asset_ids.slice(0, 4));
+    }
+    setAspectRatio(kit.default_aspect_ratio);
+    setProjectGroup(kit.name);
+    showToast(`已套用「${kit.name}」定妆锚点与风格`);
+  };
 
   const handleUploadFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -288,9 +356,9 @@ export function ImageStudioPage({ assets, imageProviders }: ImageStudioPageProps
             <select
               value={providerId}
               onChange={(e) => setProviderId(e.target.value)}
-              className="h-9 px-3 rounded-xl bg-[#FAFAFD] border border-black/[0.08] text-[12px] font-medium text-[#1D1D1F] outline-none cursor-pointer"
+              className="h-9 py-0 px-3 rounded-xl bg-[#FAFAFD] border border-black/[0.08] text-[12px] leading-9 font-medium text-[#1D1D1F] whitespace-nowrap outline-none cursor-pointer"
             >
-              {imageProviders.map((p) => (
+              {availableProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
@@ -315,7 +383,7 @@ export function ImageStudioPage({ assets, imageProviders }: ImageStudioPageProps
             <select
               value={count}
               onChange={(e) => setCount(Number(e.target.value))}
-              className="h-9 px-2.5 rounded-xl bg-[#FAFAFD] border border-black/[0.08] text-[12px] text-[#374151] outline-none cursor-pointer"
+              className="h-9 py-0 min-w-[74px] px-2.5 rounded-xl bg-[#FAFAFD] border border-black/[0.08] text-[12px] leading-9 text-[#374151] whitespace-nowrap outline-none cursor-pointer"
             >
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>
@@ -323,6 +391,48 @@ export function ImageStudioPage({ assets, imageProviders }: ImageStudioPageProps
                 </option>
               ))}
             </select>
+
+            {brandKits.length > 0 && (
+              <div className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl bg-[#FAFAFD] border border-black/[0.08] shrink-0">
+                <Palette className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
+                <select
+                  value={selectedKitId}
+                  onChange={(e) => handleApplyBrandKit(e.target.value)}
+                  className="h-8 py-0 bg-transparent text-[12px] leading-8 text-[#374151] whitespace-nowrap truncate outline-none cursor-pointer max-w-[168px]"
+                >
+                  <option value="">不定妆卡</option>
+                  {brandKits.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {k.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setTransparentBg((v) => !v)}
+              className={`h-9 px-3 rounded-xl border text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                transparentBg
+                  ? 'bg-[#FFF4ED] border-[#F97316] text-[#EA580C]'
+                  : 'bg-[#FAFAFD] border-black/[0.08] text-[#4B5563]'
+              }`}
+            >
+              透明底
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setBestOfN((v) => !v)}
+              className={`h-9 px-3 rounded-xl border text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                bestOfN
+                  ? 'bg-[#EEF2FF] border-[#6366F1] text-[#4F46E5]'
+                  : 'bg-[#FAFAFD] border-black/[0.08] text-[#4B5563]'
+              }`}
+            >
+              智能选优
+            </button>
 
             <div className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl bg-[#FAFAFD] border border-black/[0.08]">
               <FolderOpen className="w-3.5 h-3.5 text-[#F97316]" />
@@ -352,6 +462,9 @@ export function ImageStudioPage({ assets, imageProviders }: ImageStudioPageProps
                 count,
                 reference_asset_ids: refIds,
                 project_group: projectGroup,
+                transparent_background: transparentBg,
+                best_of_n: bestOfN,
+                brand_kit_id: selectedKitId || null,
               })
             }
             className="h-9 px-5 rounded-full bg-[#F97316] hover:bg-[#EA580C] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_10px_rgba(249,115,22,0.28)] cursor-pointer disabled:opacity-45"
@@ -397,6 +510,30 @@ export function ImageStudioPage({ assets, imageProviders }: ImageStudioPageProps
                     <span>转视频</span>
                   </button>
                   <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={enhancingAssetId === asset.id}
+                      onClick={() => {
+                        setEnhancingAssetId(asset.id);
+                        enhanceMutation.mutate({ asset, wf: 'remove_background' });
+                      }}
+                      title="一键去背"
+                      className="w-7 h-7 rounded-full bg-black/65 hover:bg-[#F97316] text-white flex items-center justify-center cursor-pointer disabled:opacity-50"
+                    >
+                      <Scissors className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={enhancingAssetId === asset.id}
+                      onClick={() => {
+                        setEnhancingAssetId(asset.id);
+                        enhanceMutation.mutate({ asset, wf: 'image_to_3d_turntable' });
+                      }}
+                      title="多视角图板"
+                      className="w-7 h-7 rounded-full bg-black/65 hover:bg-[#6366F1] text-white flex items-center justify-center cursor-pointer disabled:opacity-50"
+                    >
+                      <Grid2x2 className="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => setLightboxUrl(asset.file_url)}

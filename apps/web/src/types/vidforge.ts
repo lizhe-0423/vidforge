@@ -22,8 +22,8 @@ export type ProjectStatus =
   | 'composed'
   | 'failed';
 export type NavPage = 'flow' | 'studio' | 'assets';
-export type StudioSubTab = 'video' | 'image' | 'carousel' | 'clone';
-export type AssetsSubTab = 'media' | 'outputs';
+export type StudioSubTab = 'video' | 'image' | 'carousel' | 'canvas' | 'clone';
+export type AssetsSubTab = 'media' | 'kits' | 'outputs';
 export type WorkspaceStep = 'script' | 'storyboard' | 'produce' | 'timeline';
 
 export interface VoiceMeta {
@@ -153,6 +153,9 @@ export interface ShotSpec {
   elapsed_sec: number;
   qa: QaResult | null;
   error_message: string | null;
+  external_job_id?: string | null;
+  is_draft?: boolean;
+  camera_parent_shot_id?: string | null;
 }
 
 export interface Storyboard {
@@ -357,4 +360,36 @@ export interface CarouselDeckResponse {
   hashtags: string[];
   elapsed_sec: number;
   slides: CarouselSlideOutput[];
+}
+
+export type ComfyWorkflowType = 'remove_background' | 'depth_control_render' | 'image_to_3d_turntable';
+
+export interface ComfyUiTaskResult {
+  workflow_type: ComfyWorkflowType;
+  prompt_id: string;
+  mode: 'comfyui_remote' | 'local_fallback';
+  output_asset: AssetItem;
+  note: string;
+}
+
+export interface BrandKitItem {
+  id: string;
+  name: string;
+  visual_style: string;
+  color_palette: string[];
+  selling_points: string[];
+  forbidden_words: string[];
+  anchor_asset_ids: string[];
+  default_aspect_ratio: AspectRatio;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EngineRecommendation {
+  intent: string;
+  image_provider_id: string;
+  image_provider_name: string;
+  video_provider_id: string;
+  video_provider_name: string;
+  reason: string;
 }

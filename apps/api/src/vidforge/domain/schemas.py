@@ -476,6 +476,7 @@ class CreateProjectRequest(BaseModel):
     variant_count: int = Field(default=3, ge=1, le=10, description="需输出的去重变体份数")
     asset_ids: list[str] = Field(default_factory=list, description="本次创作引用的素材 ID 列表")
     recipe_id: str | None = Field(default=None, description="可选关联的参考爆款配方 ID")
+    brand_kit_id: str | None = Field(default=None, description="可选套用的主体定妆风格卡 ID")
     auto_generate: bool = Field(default=False, description="是否在规划分镜后立即进入异步全链生成")
 
 
@@ -722,6 +723,9 @@ class GenerateStudioImagesRequest(BaseModel):
     count: int = Field(default=2, ge=1, le=4, description="单次出图数量，范围 1 至 4")
     reference_asset_ids: list[str] = Field(default_factory=list, description="参考产品图素材 ID 列表")
     project_group: str = Field(default="图片创作", description="产物自动归档的目标项目文件夹名称")
+    transparent_background: bool = Field(default=False, description="是否请求透明底 PNG 输出")
+    best_of_n: bool = Field(default=False, description="是否开启双候选智能选优")
+    brand_kit_id: str | None = Field(default=None, description="可选套用的主体定妆风格卡 ID")
 
 
 class StudioImageBatchResponse(BaseModel):
@@ -756,6 +760,7 @@ class GenerateCarouselRequest(BaseModel):
     reference_asset_ids: list[str] = Field(default_factory=list, description="参考产品图素材 ID 列表")
     project_group: str = Field(default="图文创作", description="自动归档的目标项目名称")
     overlay_text: bool = Field(default=True, description="是否通过代码层叠加高清无乱码标题排版")
+    brand_kit_id: str | None = Field(default=None, description="可选套用的主体定妆风格卡 ID")
 
 
 class CarouselDeckResponse(BaseModel):
@@ -924,3 +929,56 @@ class ComfyUiTaskResult(BaseModel):
     mode: Literal["comfyui_remote", "local_fallback"] = Field(description="实际执行模式")
     output_asset: AssetItem = Field(description="自动回写资产库的产物记录")
     note: str = Field(default="", description="执行结果说明")
+
+
+class BrandKitItem(BaseModel):
+    """主体定妆与品牌风格卡，统一锁定主体参考图、品牌色板、视觉风格、核心卖点与禁忌词。"""
+
+    id: str = Field(description="定妆卡唯一标识")
+    name: str = Field(description="定妆卡名称")
+    visual_style: str = Field(default="影棚商业写实风格", description="锁定的光影与渲染风格描述")
+    color_palette: list[str] = Field(
+        default_factory=lambda: ["#1D1D1F", "#F97316", "#F6F5FC"],
+        description="品牌主色与点缀色色值列表",
+    )
+    selling_points: list[str] = Field(default_factory=list, description="产品必讲核心卖点列表")
+    forbidden_words: list[str] = Field(default_factory=list, description="严禁出现的品牌禁忌词")
+    anchor_asset_ids: list[str] = Field(default_factory=list, description="锁定的多角度主体锚点素材 ID")
+    default_aspect_ratio: AspectRatio = Field(default="9:16", description="常用输出画幅比例")
+    created_at: datetime = Field(description="创建时间")
+    updated_at: datetime = Field(description="更新时间")
+
+
+class CreateBrandKitRequest(BaseModel):
+    """新建主体定妆风格卡请求体。"""
+
+    name: str = Field(min_length=1, description="定妆卡名称")
+    visual_style: str = Field(default="影棚商业写实风格", description="锁定视觉风格描述")
+    color_palette: list[str] = Field(default_factory=lambda: ["#1D1D1F", "#F97316", "#F6F5FC"])
+    selling_points: list[str] = Field(default_factory=list)
+    forbidden_words: list[str] = Field(default_factory=list)
+    anchor_asset_ids: list[str] = Field(default_factory=list)
+    default_aspect_ratio: AspectRatio = Field(default="9:16")
+
+
+class UpdateBrandKitRequest(BaseModel):
+    """更新主体定妆风格卡请求体。"""
+
+    name: str | None = None
+    visual_style: str | None = None
+    color_palette: list[str] | None = None
+    selling_points: list[str] | None = None
+    forbidden_words: list[str] | None = None
+    anchor_asset_ids: list[str] | None = None
+    default_aspect_ratio: AspectRatio | None = None
+
+
+class EngineRecommendation(BaseModel):
+    """基于 7 维评分矩阵的模型智能推荐结果（借鉴 OpenMontage）。"""
+
+    intent: str = Field(description="创作场景意图")
+    image_provider_id: str = Field(description="推荐生图引擎 ID")
+    image_provider_name: str = Field(description="推荐生图引擎名称")
+    video_provider_id: str = Field(description="推荐视频引擎 ID")
+    video_provider_name: str = Field(description="推荐视频引擎名称")
+    reason: str = Field(description="推荐依据说明")

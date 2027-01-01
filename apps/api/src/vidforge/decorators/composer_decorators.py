@@ -215,7 +215,7 @@ class SubtitleOverlayDecorator(ComposerDecorator):
 
 
 class AudioNormalizeDecorator(ComposerDecorator):
-    """标准化响度至社媒目标值（-14 LUFS），并支持按氛围混入柔和背景配乐。"""
+    """标准化响度至社媒目标值（-14 LUFS），并利用侧链压缩（sidechaincompress）实现人声自动避让配乐。"""
 
     BGM_FREQS: dict[str, tuple[int, int]] = {
         "upbeat": (261, 392),
@@ -230,6 +230,7 @@ class AudioNormalizeDecorator(ComposerDecorator):
         if mood in self.BGM_FREQS:
             f1, f2 = self.BGM_FREQS[mood]
             dur = max(2.0, artifact.duration_sec)
+            # 借鉴 OpenMontage 音频工程：配音人声触发侧链压缩，人声出现时自动压低背景配乐，停顿时自然回弹
             cmd = [
                 "ffmpeg",
                 "-y",
@@ -249,8 +250,10 @@ class AudioNormalizeDecorator(ComposerDecorator):
                 f"sine=frequency={f2}:sample_rate=44100",
                 "-filter_complex",
                 (
-                    "[1:a][2:a]amix=inputs=2:duration=shortest,lowpass=f=600,volume=0.035[bgm];"
-                    "[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2,"
+                    "[0:a]asplit=2[voice_main][voice_sc];"
+                    "[1:a][2:a]amix=inputs=2:duration=shortest,lowpass=f=600,volume=0.055[bgm_raw];"
+                    "[bgm_raw][voice_sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=260[bgm_ducked];"
+                    "[voice_main][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2,"
                     "loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
                 ),
                 "-map",

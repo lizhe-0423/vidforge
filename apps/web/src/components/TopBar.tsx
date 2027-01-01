@@ -5,6 +5,7 @@ const STUDIO_TABS: { id: StudioSubTab; label: string }[] = [
   { id: 'video', label: '视频生成' },
   { id: 'image', label: '图片生成' },
   { id: 'carousel', label: '图文创作' },
+  { id: 'canvas', label: '灵感画布' },
   { id: 'clone', label: '爆款复刻' },
 ];
 
@@ -83,6 +84,17 @@ export function TopBar() {
               }`}
             >
               媒体素材
+            </button>
+            <button
+              type="button"
+              onClick={() => setAssetsTab('kits')}
+              className={`px-4 py-1 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                assetsTab === 'kits'
+                  ? 'bg-[#1D1D1F] text-white'
+                  : 'text-[#6B7280] hover:text-[#1D1D1F]'
+              }`}
+            >
+              定妆风格
             </button>
             <button
               type="button"

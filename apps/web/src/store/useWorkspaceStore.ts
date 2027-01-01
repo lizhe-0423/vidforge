@@ -2,6 +2,16 @@ import { create } from 'zustand';
 
 import type { AspectRatio, AssetsSubTab, NavPage, StudioSubTab } from '../types/vidforge';
 
+export interface PersistedCanvasNode {
+  id: string;
+  assetId: string;
+  x: number;
+  y: number;
+  badge: string;
+  parentNodeId?: string;
+  edgeLabel?: string;
+}
+
 interface WorkspaceState {
   activePage: NavPage;
   studioTab: StudioSubTab;
@@ -18,6 +28,8 @@ interface WorkspaceState {
   brief: string;
   selectedAssetIds: string[];
   activeRecipeId: string | null;
+  canvasNodes: PersistedCanvasNode[];
+  canvasInitialized: boolean;
   toastMessage: string | null;
 
   setActivePage: (page: NavPage) => void;
@@ -35,6 +47,10 @@ interface WorkspaceState {
   setBrief: (brief: string) => void;
   toggleAssetId: (id: string) => void;
   setActiveRecipeId: (id: string | null) => void;
+  setCanvasNodes: (
+    updater: PersistedCanvasNode[] | ((prev: PersistedCanvasNode[]) => PersistedCanvasNode[])
+  ) => void;
+  setCanvasInitialized: (val: boolean) => void;
   showToast: (msg: string) => void;
 }
 
@@ -56,6 +72,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   brief: '',
   selectedAssetIds: [],
   activeRecipeId: null,
+  canvasNodes: [],
+  canvasInitialized: false,
   toastMessage: null,
 
   setActivePage: (activePage) => set({ activePage }),
@@ -78,6 +96,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
         : [...state.selectedAssetIds, id],
     })),
   setActiveRecipeId: (activeRecipeId) => set({ activeRecipeId }),
+  setCanvasNodes: (updater) =>
+    set((state) => ({
+      canvasNodes: typeof updater === 'function' ? updater(state.canvasNodes) : updater,
+    })),
+  setCanvasInitialized: (canvasInitialized) => set({ canvasInitialized }),
   showToast: (msg) => {
     if (toastTimeout) clearTimeout(toastTimeout);
     set({ toastMessage: msg });

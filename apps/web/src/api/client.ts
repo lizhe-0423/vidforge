@@ -3,9 +3,13 @@ import type {
   AssetItem,
   AssetKind,
   AudioMixMode,
+  BrandKitItem,
   CarouselDeckResponse,
   CarouselSlideOutput,
+  ComfyUiTaskResult,
+  ComfyWorkflowType,
   DictionaryConfig,
+  EngineRecommendation,
   EnhancePromptResponse,
   FlowDefaultSettings,
   FlowSession,
@@ -391,11 +395,77 @@ export const api = {
     count: number;
     reference_asset_ids: string[];
     project_group: string;
+    transparent_background?: boolean;
+    best_of_n?: boolean;
+    brand_kit_id?: string | null;
   }) =>
     request<StudioImageBatchResponse>('/studio/images', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  /** 升格 480p 预演镜头为 1080p 或 4K 高清成片 */
+  promoteDraftShot: (projectId: string, shotId: string, resolution: '1080p' | '4k' = '1080p') =>
+    request<VideoProject>(`/projects/${projectId}/shots/${shotId}/promote-draft`, {
+      method: 'POST',
+      body: JSON.stringify({ resolution }),
+    }),
+
+  /** 运行特种图像增强任务：透明去背、结构重绘、多视角图板 */
+  runComfyUiTask: (payload: {
+    workflow_type: ComfyWorkflowType;
+    source_asset_id: string;
+    prompt?: string;
+    project_group?: string;
+  }) =>
+    request<ComfyUiTaskResult>('/extensions/comfyui/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 获取主体定妆与品牌风格卡列表 */
+  listBrandKits: () => request<BrandKitItem[]>('/brand-kits'),
+
+  /** 新建主体定妆与品牌风格卡 */
+  createBrandKit: (payload: {
+    name: string;
+    visual_style: string;
+    color_palette: string[];
+    selling_points: string[];
+    forbidden_words: string[];
+    anchor_asset_ids: string[];
+    default_aspect_ratio: AspectRatio;
+  }) =>
+    request<BrandKitItem>('/brand-kits', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 更新主体定妆风格卡 */
+  updateBrandKit: (
+    kitId: string,
+    payload: Partial<{
+      name: string;
+      visual_style: string;
+      color_palette: string[];
+      selling_points: string[];
+      forbidden_words: string[];
+      anchor_asset_ids: string[];
+      default_aspect_ratio: AspectRatio;
+    }>
+  ) =>
+    request<BrandKitItem>(`/brand-kits/${kitId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 删除主体定妆风格卡 */
+  deleteBrandKit: (kitId: string) =>
+    request<{ deleted: boolean }>(`/brand-kits/${kitId}`, { method: 'DELETE' }),
+
+  /** 按场景意图智能推荐图像与视频引擎组合 */
+  recommendEngines: (intent: string) =>
+    request<EngineRecommendation>(`/providers/recommend?intent=${encodeURIComponent(intent)}`),
 
   /** 图文工坊一键生成多页轮播图文 */
   generateCarousel: (payload: {

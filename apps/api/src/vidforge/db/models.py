@@ -145,3 +145,20 @@ class OpenApiJobORM(Base):
     error_message: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class BrandKitORM(Base):
+    """主体定妆与品牌风格卡表（借鉴 Loomic / Toonflow，一次定妆全工坊复用）。"""
+
+    __tablename__ = "brand_kits"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), index=True)
+    visual_style: Mapped[str] = mapped_column(String(240), default="影棚商业写实风格")
+    color_palette_json: Mapped[list[str]] = mapped_column(JsonColumn, default=list)
+    selling_points_json: Mapped[list[str]] = mapped_column(JsonColumn, default=list)
+    forbidden_words_json: Mapped[list[str]] = mapped_column(JsonColumn, default=list)
+    anchor_asset_ids_json: Mapped[list[str]] = mapped_column(JsonColumn, default=list)
+    default_aspect_ratio: Mapped[str] = mapped_column(String(16), default="9:16")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

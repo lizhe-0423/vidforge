@@ -11,6 +11,7 @@ from vidforge.core.config import get_settings
 from vidforge.db.models import (
     AgentSessionORM,
     AssetORM,
+    BrandKitORM,
     OpenApiJobORM,
     ProviderJobORM,
     RuntimeConfigORM,
@@ -20,6 +21,7 @@ from vidforge.db.models import (
 )
 from vidforge.domain.schemas import (
     AssetItem,
+    BrandKitItem,
     ComposeResult,
     FlowChatMessage,
     FlowDefaultSettings,
@@ -728,3 +730,70 @@ class OpenApiJobRepository:
             select(OpenApiJobORM).order_by(desc(OpenApiJobORM.created_at)).limit(limit)
         )
         return [_open_job_to_domain(row) for row in result.scalars().all()]
+
+
+def _brand_kit_to_domain(row: BrandKitORM) -> BrandKitItem:
+    return BrandKitItem(
+        id=row.id,
+        name=row.name,
+        visual_style=row.visual_style,
+        color_palette=list(row.color_palette_json or ["#1D1D1F", "#F97316", "#F6F5FC"]),
+        selling_points=list(row.selling_points_json or []),
+        forbidden_words=list(row.forbidden_words_json or []),
+        anchor_asset_ids=list(row.anchor_asset_ids_json or []),
+        default_aspect_ratio=row.default_aspect_ratio,  # type: ignore[arg-type]
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class BrandKitRepository:
+    """主体定妆与品牌风格卡仓储。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def save(self, kit: BrandKitItem) -> BrandKitItem:
+        existing = await self.session.get(BrandKitORM, kit.id)
+        if existing is None:
+            existing = BrandKitORM(
+                id=kit.id,
+                name=kit.name,
+                visual_style=kit.visual_style,
+                color_palette_json=list(kit.color_palette),
+                selling_points_json=list(kit.selling_points),
+                forbidden_words_json=list(kit.forbidden_words),
+                anchor_asset_ids_json=list(kit.anchor_asset_ids),
+                default_aspect_ratio=kit.default_aspect_ratio,
+                created_at=kit.created_at,
+                updated_at=utc_now(),
+            )
+            self.session.add(existing)
+        else:
+            existing.name = kit.name
+            existing.visual_style = kit.visual_style
+            existing.color_palette_json = list(kit.color_palette)
+            existing.selling_points_json = list(kit.selling_points)
+            existing.forbidden_words_json = list(kit.forbidden_words)
+            existing.anchor_asset_ids_json = list(kit.anchor_asset_ids)
+            existing.default_aspect_ratio = kit.default_aspect_ratio
+            existing.updated_at = utc_now()
+        await self.session.commit()
+        await self.session.refresh(existing)
+        return _brand_kit_to_domain(existing)
+
+    async def list_all(self) -> list[BrandKitItem]:
+        result = await self.session.execute(select(BrandKitORM).order_by(desc(BrandKitORM.updated_at)))
+        return [_brand_kit_to_domain(row) for row in result.scalars().all()]
+
+    async def get(self, kit_id: str) -> BrandKitItem | None:
+        row = await self.session.get(BrandKitORM, kit_id)
+        return _brand_kit_to_domain(row) if row else None
+
+    async def delete(self, kit_id: str) -> bool:
+        row = await self.session.get(BrandKitORM, kit_id)
+        if row is None:
+            return False
+        await self.session.delete(row)
+        await self.session.commit()
+        return True

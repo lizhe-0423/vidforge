@@ -52,6 +52,7 @@ export function ProjectWorkspace({
   const [step, setStep] = useState<WorkspaceStep>(initialStep);
   const [redrawingKeyframeId, setRedrawingKeyframeId] = useState<string | null>(null);
   const [redrawingShotId, setRedrawingShotId] = useState<string | null>(null);
+  const [promotingShotId, setPromotingShotId] = useState<string | null>(null);
   const [synthesizingShotId, setSynthesizingShotId] = useState<string | null>(null);
 
   const refreshProjects = () => queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -194,6 +195,19 @@ export function ProjectWorkspace({
     },
   });
 
+  const promoteDraftMutation = useMutation({
+    mutationFn: (shotId: string) => api.promoteDraftShot(project.id, shotId, '1080p'),
+    onSuccess: () => {
+      setPromotingShotId(null);
+      refreshProjects();
+      showToast('该镜头已升格为 1080p 高清成片');
+    },
+    onError: (err: Error) => {
+      setPromotingShotId(null);
+      showToast(err.message);
+    },
+  });
+
   const ttsMutation = useMutation({
     mutationFn: (payload: { voice_id?: string; shot_id?: string | null }) =>
       api.generateTts(project.id, payload),
@@ -330,6 +344,7 @@ export function ProjectWorkspace({
           isGeneratingVideos={generateVideosMutation.isPending}
           isGeneratingTts={ttsMutation.isPending && synthesizingShotId === null}
           redrawingShotId={redrawingShotId}
+          promotingShotId={promotingShotId}
           synthesizingShotId={synthesizingShotId}
           onGenerateAllVideos={() => generateVideosMutation.mutate()}
           onGenerateAllTts={(voiceId) => {
@@ -339,6 +354,10 @@ export function ProjectWorkspace({
           onRedrawShot={(shotId) => {
             setRedrawingShotId(shotId);
             redrawShotMutation.mutate(shotId);
+          }}
+          onPromoteDraftShot={(shotId) => {
+            setPromotingShotId(shotId);
+            promoteDraftMutation.mutate(shotId);
           }}
           onRedrawShotTts={(shotId, voiceId) => {
             setSynthesizingShotId(shotId);

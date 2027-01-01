@@ -16,15 +16,18 @@ from vidforge.db.session import AsyncSessionLocal, get_db_session
 from vidforge.domain.schemas import (
     AddShotRequest,
     AssetItem,
+    BrandKitItem,
     CarouselDeckResponse,
     CarouselSlideOutput,
     ComfyUiStatusResponse,
     ComfyUiTaskRequest,
     ComfyUiTaskResult,
     ComposeProjectRequest,
+    CreateBrandKitRequest,
     CreateFlowSessionRequest,
     CreateProjectRequest,
     DictionaryConfig,
+    EngineRecommendation,
     EnhancePromptRequest,
     EnhancePromptResponse,
     FlowSession,
@@ -45,6 +48,7 @@ from vidforge.domain.schemas import (
     StudioImageBatchResponse,
     TemplateMeta,
     UpdateApprovalRequest,
+    UpdateBrandKitRequest,
     UpdateFlowSettingsRequest,
     UpdateScriptRequest,
     UpdateShotRequest,
@@ -902,3 +906,66 @@ async def run_comfyui_task(
         return await facade.run_comfyui_task(payload)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get(
+    "/providers/recommend",
+    response_model=EngineRecommendation,
+    summary="按创作意图智能推荐图像与视频引擎组合",
+)
+async def recommend_engines(
+    facade: FacadeDep,
+    intent: Annotated[str, Query(description="意图标识")] = "matrix_batch",
+) -> EngineRecommendation:
+    return await facade.recommend_engines(intent)
+
+
+@router.get(
+    "/brand-kits",
+    response_model=list[BrandKitItem],
+    summary="获取主体定妆与品牌风格卡列表",
+)
+async def list_brand_kits(facade: FacadeDep) -> list[BrandKitItem]:
+    return await facade.list_brand_kits()
+
+
+@router.post(
+    "/brand-kits",
+    response_model=BrandKitItem,
+    summary="创建主体定妆与品牌风格卡",
+)
+async def create_brand_kit(
+    payload: CreateBrandKitRequest,
+    facade: FacadeDep,
+) -> BrandKitItem:
+    return await facade.create_brand_kit(payload)
+
+
+@router.patch(
+    "/brand-kits/{kit_id}",
+    response_model=BrandKitItem,
+    summary="更新主体定妆与品牌风格卡",
+)
+async def update_brand_kit(
+    kit_id: Annotated[str, Path(description="定妆卡唯一标识")],
+    payload: UpdateBrandKitRequest,
+    facade: FacadeDep,
+) -> BrandKitItem:
+    try:
+        return await facade.update_brand_kit(kit_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/brand-kits/{kit_id}",
+    summary="删除主体定妆与品牌风格卡",
+)
+async def delete_brand_kit(
+    kit_id: Annotated[str, Path(description="定妆卡唯一标识")],
+    facade: FacadeDep,
+) -> dict[str, bool]:
+    deleted = await facade.delete_brand_kit(kit_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="定妆风格卡不存在")
+    return {"deleted": True}

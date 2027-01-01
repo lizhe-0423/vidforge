@@ -425,7 +425,7 @@ export function TimelineStep({
                   ? '已关闭背景配乐'
                   : `背景音乐氛围 · ${BGM_CHOICES.find((b) => b.id === bgmMood)?.label || bgmMood}`}
               </span>
-              <span>自动响度均衡</span>
+              <span>人声自动避让配乐 · 响度均衡</span>
             </div>
           </div>
         </div>
@@ -446,6 +446,13 @@ export function TimelineStep({
                 <div className="text-[12px] text-[#4B5563]">
                   总时长 {project.compose_result.duration_sec} 秒 · 合成耗时{' '}
                   {project.compose_result.compose_elapsed_sec} 秒
+                  {(() => {
+                    const qa = project.compose_result.export_manifest?.render_qa as
+                      | { passed?: boolean; resolution?: string; file_size_mb?: number }
+                      | undefined;
+                    if (!qa?.resolution) return null;
+                    return ` · 自检${qa.passed ? '通过' : '异常'} ${qa.resolution} · ${qa.file_size_mb ?? 0}MB`;
+                  })()}
                 </div>
               </div>
             </div>
