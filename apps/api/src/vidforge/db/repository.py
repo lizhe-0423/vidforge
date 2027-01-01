@@ -12,6 +12,7 @@ from vidforge.db.models import (
     AgentSessionORM,
     AssetORM,
     BrandKitORM,
+    CanvasBoardORM,
     OpenApiJobORM,
     ProviderJobORM,
     RuntimeConfigORM,
@@ -22,6 +23,8 @@ from vidforge.db.models import (
 from vidforge.domain.schemas import (
     AssetItem,
     BrandKitItem,
+    CanvasBoardItem,
+    CanvasNodeItem,
     ComposeResult,
     FlowChatMessage,
     FlowDefaultSettings,
@@ -792,6 +795,70 @@ class BrandKitRepository:
 
     async def delete(self, kit_id: str) -> bool:
         row = await self.session.get(BrandKitORM, kit_id)
+        if row is None:
+            return False
+        await self.session.delete(row)
+        await self.session.commit()
+        return True
+
+
+def _canvas_board_to_domain(row: CanvasBoardORM) -> CanvasBoardItem:
+    vp = row.viewport_json or {}
+    return CanvasBoardItem(
+        id=row.id,
+        title=row.title,
+        nodes=[CanvasNodeItem.model_validate(n) for n in (row.nodes_json or [])],
+        viewport={
+            "x": float(vp.get("x", 32.0)),
+            "y": float(vp.get("y", 28.0)),
+            "zoom": float(vp.get("zoom", 1.0)),
+        },
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class CanvasBoardRepository:
+    """持久化灵感画布仓储。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def save(self, board: CanvasBoardItem) -> CanvasBoardItem:
+        existing = await self.session.get(CanvasBoardORM, board.id)
+        nodes_data = [n.model_dump(mode="json") for n in board.nodes]
+        vp_data = dict(board.viewport)
+        if existing is None:
+            existing = CanvasBoardORM(
+                id=board.id,
+                title=board.title,
+                nodes_json=nodes_data,
+                viewport_json=vp_data,
+                created_at=board.created_at,
+                updated_at=utc_now(),
+            )
+            self.session.add(existing)
+        else:
+            existing.title = board.title
+            existing.nodes_json = nodes_data
+            existing.viewport_json = vp_data
+            existing.updated_at = utc_now()
+        await self.session.commit()
+        await self.session.refresh(existing)
+        return _canvas_board_to_domain(existing)
+
+    async def list_all(self) -> list[CanvasBoardItem]:
+        result = await self.session.execute(
+            select(CanvasBoardORM).order_by(desc(CanvasBoardORM.updated_at))
+        )
+        return [_canvas_board_to_domain(row) for row in result.scalars().all()]
+
+    async def get(self, board_id: str) -> CanvasBoardItem | None:
+        row = await self.session.get(CanvasBoardORM, board_id)
+        return _canvas_board_to_domain(row) if row else None
+
+    async def delete(self, board_id: str) -> bool:
+        row = await self.session.get(CanvasBoardORM, board_id)
         if row is None:
             return False
         await self.session.delete(row)

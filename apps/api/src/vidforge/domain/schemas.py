@@ -600,6 +600,7 @@ class FlowDefaultSettings(BaseModel):
     voice_id: str = Field(default="zh-CN-YunxiNeural", description="默认配音音色 ID")
     deep_thinking: bool = Field(default=True, description="是否开启多模态深度思考规划")
     best_of_n: bool = Field(default=False, description="是否开启多候选生图 VLM 智能选优")
+    brand_kit_id: str | None = Field(default=None, description="绑定的主体定妆风格卡 ID")
 
 
 class FlowProjectMemory(BaseModel):
@@ -684,6 +685,7 @@ class UpdateFlowSettingsRequest(BaseModel):
     voice_id: str | None = Field(default=None, description="默认配音音色 ID")
     deep_thinking: bool | None = Field(default=None, description="是否启用深度思考规划")
     best_of_n: bool | None = Field(default=None, description="是否开启生图多候选智能选优")
+    brand_kit_id: str | None = Field(default=None, description="更新绑定的主体定妆卡 ID，空串表示解绑")
     knowledge_notes: str | None = Field(default=None, description="更新关联知识库补充说明")
 
 
@@ -982,3 +984,68 @@ class EngineRecommendation(BaseModel):
     video_provider_id: str = Field(description="推荐视频引擎 ID")
     video_provider_name: str = Field(description="推荐视频引擎名称")
     reason: str = Field(description="推荐依据说明")
+
+
+class CanvasNodeItem(BaseModel):
+    """灵感画布中的单个可拖拽媒体节点。"""
+
+    id: str
+    assetId: str
+    x: float
+    y: float
+    badge: str = "参考图"
+    parentNodeId: str | None = None
+    edgeLabel: str | None = None
+
+
+class CanvasBoardItem(BaseModel):
+    """持久化命名灵感画布。"""
+
+    id: str
+    title: str
+    nodes: list[CanvasNodeItem] = Field(default_factory=list)
+    viewport: dict[str, float] = Field(default_factory=lambda: {"x": 32.0, "y": 28.0, "zoom": 1.0})
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateCanvasBoardRequest(BaseModel):
+    title: str = Field(default="新建灵感画布", min_length=1)
+    nodes: list[CanvasNodeItem] = Field(default_factory=list)
+    viewport: dict[str, float] = Field(default_factory=lambda: {"x": 32.0, "y": 28.0, "zoom": 1.0})
+
+
+class UpdateCanvasBoardRequest(BaseModel):
+    title: str | None = None
+    nodes: list[CanvasNodeItem] | None = None
+    viewport: dict[str, float] | None = None
+
+
+class SocialCopyItem(BaseModel):
+    """单个社媒平台的本地化发布文案包。"""
+
+    platform: Literal["xiaohongshu", "tiktok", "instagram", "facebook"]
+    platform_label: str
+    headline: str
+    caption: str
+    hashtags: list[str] = Field(default_factory=list)
+
+
+class SocialCopyBundle(BaseModel):
+    """面向矩阵分发的多平台配套发布文案合集。"""
+
+    project_id: str
+    items: list[SocialCopyItem] = Field(default_factory=list)
+
+
+class ExtendShotRequest(BaseModel):
+    """镜头无缝续写请求体（对齐 Flow 视频续写能力）。"""
+
+    extra_sec: int = Field(default=5, ge=2, le=10, description="向后续写延长时长，单位秒")
+    prompt: str = Field(default="", description="可选续写动作补充说明")
+
+
+class UpscaleShotRequest(BaseModel):
+    """镜头高清超分放大请求体（1080p 或 4K）。"""
+
+    resolution: Literal["1080p", "4k"] = Field(default="1080p", description="目标放大清晰度")

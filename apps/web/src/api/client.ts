@@ -4,6 +4,8 @@ import type {
   AssetKind,
   AudioMixMode,
   BrandKitItem,
+  CanvasBoardItem,
+  CanvasNodeItem,
   CarouselDeckResponse,
   CarouselSlideOutput,
   ComfyUiTaskResult,
@@ -19,6 +21,7 @@ import type {
   ProviderMeta,
   ScriptScene,
   ShotSourceType,
+  SocialCopyBundle,
   StudioImageBatchResponse,
   SubtitleStyle,
   TemplateMeta,
@@ -499,6 +502,71 @@ export const api = {
     overlay_text: boolean;
   }) =>
     request<CarouselSlideOutput>('/studio/carousel/redraw-slide', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 获取持久化灵感画布列表 */
+  listCanvasBoards: () => request<CanvasBoardItem[]>('/canvas/boards'),
+
+  /** 新建持久化灵感画布 */
+  createCanvasBoard: (payload: {
+    title?: string;
+    nodes?: CanvasNodeItem[];
+    viewport?: { x: number; y: number; zoom: number };
+  }) =>
+    request<CanvasBoardItem>('/canvas/boards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 更新画布标题、节点布局或视口状态 */
+  updateCanvasBoard: (
+    boardId: string,
+    payload: {
+      title?: string;
+      nodes?: CanvasNodeItem[];
+      viewport?: { x: number; y: number; zoom: number };
+    }
+  ) =>
+    request<CanvasBoardItem>(`/canvas/boards/${boardId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 删除指定灵感画布 */
+  deleteCanvasBoard: (boardId: string) =>
+    request<{ deleted: boolean }>(`/canvas/boards/${boardId}`, { method: 'DELETE' }),
+
+  /** 一键复用项目为新草稿 */
+  duplicateProject: (projectId: string) =>
+    request<VideoProject>(`/projects/${projectId}/duplicate`, { method: 'POST' }),
+
+  /** 一键生成四平台社媒发布文案与话题标签 */
+  generateSocialCopy: (projectId: string) =>
+    request<SocialCopyBundle>(`/projects/${projectId}/social-copy`, { method: 'POST' }),
+
+  /** 获取完整商业交付包 ZIP 下载链接 */
+  getProjectExportZipUrl: (projectId: string) => `${API_BASE}/projects/${projectId}/export.zip`,
+
+  /** 镜头无缝续写延长 */
+  extendShot: (
+    projectId: string,
+    shotId: string,
+    payload: { extra_sec?: number; prompt?: string }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/shots/${shotId}/extend`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 镜头高清超分放大 */
+  upscaleShot: (
+    projectId: string,
+    shotId: string,
+    payload: { resolution?: '1080p' | '4k' }
+  ) =>
+    request<VideoProject>(`/projects/${projectId}/shots/${shotId}/upscale`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

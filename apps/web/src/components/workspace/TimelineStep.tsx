@@ -1,4 +1,5 @@
 import {
+  Archive,
   CheckCircle2,
   Copy,
   Download,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 
+import { api } from '../../api/client';
 import type { AudioMixMode, HudTheme, SubtitleStyle, VideoProject } from '../../types/vidforge';
 
 interface TimelineStepProps {
@@ -89,6 +91,12 @@ export function TimelineStep({
       ? '主成片完整预览'
       : '点击下方任意时间轴片段预览';
 
+  const previewCaption =
+    activePreviewShot?.subtitle_text ||
+    shots[0]?.subtitle_text ||
+    project.title ||
+    '实时字幕样式预览';
+
   const rulerMarks = [0, 0.25, 0.5, 0.75, 1].map((r) => Math.round(totalSec * r));
 
   return (
@@ -98,18 +106,25 @@ export function TimelineStep({
         <div className="lg:col-span-7 rounded-[20px] bg-[#18181B] p-4 flex flex-col justify-between min-h-[340px]">
           <div className="flex items-center justify-between pb-2.5 text-[12px] text-white/80">
             <span className="font-medium truncate">{stageLabel}</span>
-            {masterUrl && activePreviewShot && (
-              <button
-                type="button"
-                onClick={() => setPreviewShotId(null)}
-                className="text-[11px] px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
-              >
-                切回完整主成片
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {(burnSubtitles || enableHudShell) && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#F97316]/25 text-[#FDBA74] font-medium">
+                  实时所见即所得预览
+                </span>
+              )}
+              {masterUrl && activePreviewShot && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewShotId(null)}
+                  className="text-[11px] px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                >
+                  切回完整主成片
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="flex-1 flex items-center justify-center rounded-xl overflow-hidden bg-black/50 max-h-[340px]">
+          <div className="relative flex-1 flex items-center justify-center rounded-xl overflow-hidden bg-black/50 max-h-[340px]">
             {stageVideoUrl ? (
               <video
                 key={stageVideoUrl}
@@ -122,6 +137,82 @@ export function TimelineStep({
               <div className="text-center text-white/50 text-[13px] space-y-1.5">
                 <Film className="w-8 h-8 mx-auto opacity-60" />
                 <div>尚未生成镜头视频，点击右侧合成将自动补全并出片</div>
+              </div>
+            )}
+
+            {/* 实时 HUD 外壳预览覆盖层 */}
+            {enableHudShell && (
+              <div className="pointer-events-none absolute inset-0 p-3 flex flex-col justify-between">
+                {hudTheme === 'parts_shop' && (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="px-2.5 py-1 rounded-md bg-black/70 border border-white/20 text-[10px] font-semibold text-white tracking-wider inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                        REC · 零件商店检视
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-amber-500/85 text-[10px] font-bold text-black">
+                        LIVE SPEC
+                      </span>
+                    </div>
+                    <div className="self-start mb-10 px-2.5 py-1.5 rounded-lg bg-black/70 border border-[#F97316]/60 text-[10px] text-white/90">
+                      交互画中画窗口已锁定
+                    </div>
+                  </>
+                )}
+
+                {hudTheme === 'gta_radar' && (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="px-2.5 py-1 rounded bg-black/65 text-[10px] font-bold text-emerald-400 tracking-wider">
+                        MISSION ACTIVE
+                      </span>
+                      <span className="text-amber-400 text-[12px] tracking-widest">★★★</span>
+                    </div>
+                    <div className="self-start mb-10 w-14 h-14 rounded-full border-2 border-emerald-400/80 bg-black/65 flex items-center justify-center text-[9px] font-bold text-emerald-300">
+                      RADAR
+                    </div>
+                  </>
+                )}
+
+                {hudTheme === 'tech_spec' && (
+                  <>
+                    <div className="flex items-center justify-between border-b border-cyan-400/40 pb-1 text-[10px] font-mono text-cyan-300">
+                      <span>TELEMETRY · {project.aspect_ratio}</span>
+                      <span>{totalSec}S LOCK</span>
+                    </div>
+                    <div className="self-end mb-10 px-2 py-1 border border-cyan-400/50 bg-black/65 text-[9px] font-mono text-cyan-200">
+                      GRID CALIBRATED
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* 实时字幕风格预览覆盖层 */}
+            {burnSubtitles && (
+              <div className="pointer-events-none absolute inset-x-4 bottom-11 flex justify-center">
+                {subtitleStyle === 'karaoke_ass' && (
+                  <div className="px-3 py-1 rounded-lg bg-black/45 backdrop-blur-[2px] text-center max-w-[90%]">
+                    <span className="text-[14px] font-extrabold text-[#F97316] drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                      {previewCaption.slice(0, Math.ceil(previewCaption.length * 0.45))}
+                    </span>
+                    <span className="text-[14px] font-extrabold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                      {previewCaption.slice(Math.ceil(previewCaption.length * 0.45))}
+                    </span>
+                  </div>
+                )}
+
+                {subtitleStyle === 'pill' && (
+                  <div className="px-3.5 py-1.5 rounded-full bg-black/78 border border-white/15 text-[12px] font-semibold text-white shadow-lg max-w-[90%] truncate">
+                    {previewCaption}
+                  </div>
+                )}
+
+                {subtitleStyle === 'cinema_bar' && (
+                  <div className="w-full py-1.5 px-4 bg-black/82 text-center text-[12px] font-medium tracking-wide text-white/95 rounded-md">
+                    {previewCaption}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -473,6 +564,14 @@ export function TimelineStep({
               >
                 打开成片库
               </button>
+              <a
+                href={api.getProjectExportZipUrl(project.id)}
+                download
+                className="h-8 px-3.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-[12px] font-medium inline-flex items-center gap-1.5"
+              >
+                <Archive className="w-3.5 h-3.5 text-[#F97316]" />
+                <span>打包下载 ZIP</span>
+              </a>
               <a
                 href={project.compose_result.master_video_url}
                 download

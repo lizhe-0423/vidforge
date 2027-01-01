@@ -851,3 +851,105 @@ async def test_absorbed_sidechain_ducking_ffprobe_qa_and_brand_kit_schema(tmp_pa
         updated_at=now,
     )
     assert kit.name == "STEAM 电子科教积木" and len(kit.color_palette) == 3
+
+
+@pytest.mark.asyncio
+async def test_product_grade_srt_upscale_concat_and_canvas_schemas(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from vidforge.composer.ffmpeg_composer import (
+        build_srt_content,
+        concat_two_videos,
+        probe_video_qa,
+        upscale_video_ffmpeg,
+    )
+    from vidforge.domain.schemas import (
+        CanvasBoardItem,
+        CanvasNodeItem,
+        ShotSpec,
+        SocialCopyBundle,
+        SocialCopyItem,
+    )
+    from vidforge.providers.base import VideoGenerationRequest
+
+    storage = MediaStorage(base_dir=tmp_path)
+    local_vid = ProviderRegistry.create("local_studio", storage=storage, credentials={})
+    clip_a = await local_vid.generate(
+        VideoGenerationRequest(shot_id="ext_a", prompt="part a", duration_sec=2.0, aspect_ratio="16:9")
+    )
+    clip_b = await local_vid.generate(
+        VideoGenerationRequest(shot_id="ext_b", prompt="part b", duration_sec=2.0, aspect_ratio="16:9")
+    )
+
+    # 1. SRT 字幕导出格式校验
+    shots = [
+        ShotSpec(
+            id="s_srt_1",
+            index=1,
+            title="镜头一",
+            role="开场",
+            source_type="ai_i2v",
+            strategy_id="reference_i2v",
+            duration_sec=2.0,
+            prompt="a",
+            narration="第一句旁白",
+            subtitle_text="第一句字幕",
+            status="ready",
+        ),
+        ShotSpec(
+            id="s_srt_2",
+            index=2,
+            title="镜头二",
+            role="展开",
+            source_type="ai_i2v",
+            strategy_id="reference_i2v",
+            duration_sec=3.0,
+            prompt="b",
+            narration="第二句旁白",
+            subtitle_text="第二句字幕",
+            status="ready",
+        ),
+    ]
+    srt = build_srt_content(shots)
+    assert "00:00:00,000 --> 00:00:02,000" in srt
+    assert "00:00:02,000 --> 00:00:05,000" in srt
+    assert "第一句字幕" in srt and "第二句字幕" in srt
+
+    # 2. 视频无缝续写拼接
+    extended_path = tmp_path / "extended.mp4"
+    await concat_two_videos(clip_a.video_path, clip_b.video_path, extended_path, aspect_ratio="16:9")
+    assert extended_path.exists() and extended_path.stat().st_size > 2000
+    ext_qa = await probe_video_qa(extended_path)
+    assert ext_qa["passed"] is True and float(ext_qa["duration_sec"]) >= 3.5
+
+    # 3. FFmpeg 1080p 高清超分
+    upscaled_path = tmp_path / "upscaled_1080p.mp4"
+    await upscale_video_ffmpeg(clip_a.video_path, upscaled_path, aspect_ratio="16:9", resolution="1080p")
+    assert upscaled_path.exists() and upscaled_path.stat().st_size > 2000
+    up_qa = await probe_video_qa(upscaled_path)
+    assert up_qa["passed"] is True and up_qa["resolution"] == "1920x1080"
+
+    # 4. 画布与四平台发布文案 Schema 校验
+    now = datetime.now(UTC)
+    board = CanvasBoardItem(
+        id="brd_test",
+        title="产品主图探索板",
+        nodes=[CanvasNodeItem(id="n1", assetId="ast_1", x=40, y=40, badge="参考图")],
+        created_at=now,
+        updated_at=now,
+    )
+    assert board.nodes[0].assetId == "ast_1"
+
+    bundle = SocialCopyBundle(
+        project_id="prj_1",
+        items=[
+            SocialCopyItem(
+                platform="xiaohongshu",
+                platform_label="小红书",
+                headline="爆款种草标题",
+                caption="种草正文",
+                hashtags=["#好物推荐"],
+            )
+        ],
+    )
+    assert bundle.items[0].platform == "xiaohongshu"

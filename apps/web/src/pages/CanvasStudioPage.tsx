@@ -1,6 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Box,
+  Check,
+  Columns2,
   FolderOpen,
   Grid2x2,
   Layers,
@@ -9,31 +11,39 @@ import {
   Maximize2,
   MessageSquare,
   Minus,
+  Pencil,
   Plus,
+  Redo2,
   Scissors,
   Sparkles,
   Trash2,
+  Undo2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '../api/client';
 import { MediaPickerModal } from '../components/flow/MediaPickerModal';
-import { useWorkspaceStore, type PersistedCanvasNode } from '../store/useWorkspaceStore';
-import type { AssetItem, ComfyWorkflowType, ImageProviderMeta } from '../types/vidforge';
+import { ImageCompareModal } from '../components/ImageCompareModal';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import type {
+  AssetItem,
+  CanvasBoardItem,
+  CanvasNodeItem,
+  ComfyWorkflowType,
+  ImageProviderMeta,
+} from '../types/vidforge';
 
 interface CanvasStudioPageProps {
   assets: AssetItem[];
   imageProviders: ImageProviderMeta[];
 }
 
-type CanvasNode = PersistedCanvasNode;
-
 const NODE_W = 228;
 const NODE_H = 220;
 
 function findNonOverlappingSlot(
-  anchor: CanvasNode,
-  existing: CanvasNode[]
+  anchor: CanvasNodeItem,
+  existing: CanvasNodeItem[]
 ): { x: number; y: number } {
   const targetX = anchor.x + 310;
   let targetY = anchor.y;
@@ -53,22 +63,40 @@ function isImageAsset(asset: AssetItem): boolean {
 
 export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPageProps) {
   const queryClient = useQueryClient();
-  const {
-    setActivePage,
-    setActiveFlowSessionId,
-    canvasNodes: nodes,
-    setCanvasNodes: setNodes,
-    canvasInitialized: initialized,
-    setCanvasInitialized: setInitialized,
-    showToast,
-  } = useWorkspaceStore();
+  const { setActivePage, setActiveFlowSessionId, showToast } = useWorkspaceStore();
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const boardsQuery = useQuery({
+    queryKey: ['canvas-boards'],
+    queryFn: api.listCanvasBoards,
+  });
+  const boards = boardsQuery.data ?? [];
+
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const [nodes, setNodes] = useState<CanvasNodeItem[]>([]);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 32, y: 28 });
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
+  const [compareState, setCompareState] = useState<{
+    beforeUrl: string;
+    afterUrl: string;
+    beforeLabel: string;
+    afterLabel: string;
+  } | null>(null);
+
+  // 撤销与重做栈
+  const [undoStack, setUndoStack] = useState<CanvasNodeItem[][]>([]);
+  const [redoStack, setRedoStack] = useState<CanvasNodeItem[][]>([]);
+
+  const hydratedBoardRef = useRef<string | null>(null);
+  const bootstrapCreatedRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragSnapshotRef = useRef<CanvasNodeItem[] | null>(null);
 
   const dragState = useRef<{
     type: 'pan' | 'node';
@@ -77,6 +105,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
     startClientY: number;
     origX: number;
     origY: number;
+    moved: boolean;
   } | null>(null);
 
   const assetsById = useMemo(
@@ -96,23 +125,172 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
     return Array.from(map.entries());
   }, [assets]);
 
-  // 首次进入画布时自动载入前 4 张已有素材，开箱即可拖拽体验
+  const activeBoard: CanvasBoardItem | null = useMemo(
+    () => boards.find((b) => b.id === activeBoardId) || boards[0] || null,
+    [boards, activeBoardId]
+  );
+
+  const createBoardMutation = useMutation({
+    mutationFn: api.createCanvasBoard,
+    onSuccess: (created) => {
+      queryClient.setQueryData<CanvasBoardItem[]>(['canvas-boards'], (old) => [
+        created,
+        ...(old ?? []),
+      ]);
+      setActiveBoardId(created.id);
+      hydratedBoardRef.current = created.id;
+      setNodes(created.nodes);
+      setPan({ x: created.viewport?.x ?? 32, y: created.viewport?.y ?? 28 });
+      setZoom(created.viewport?.zoom ?? 1);
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedNodeId(null);
+    },
+    onError: (err: Error) => showToast(err.message),
+  });
+
+  const deleteBoardMutation = useMutation({
+    mutationFn: api.deleteCanvasBoard,
+    onSuccess: (_, deletedId) => {
+      queryClient.invalidateQueries({ queryKey: ['canvas-boards'] });
+      if (activeBoardId === deletedId) {
+        setActiveBoardId(null);
+        hydratedBoardRef.current = null;
+      }
+      showToast('已删除画布');
+    },
+    onError: (err: Error) => showToast(err.message),
+  });
+
+  // 首次访问时如果数据库暂无画布，自动初始化默认画布并载入前 4 张图片素材
   useEffect(() => {
-    if (initialized || assets.length === 0) return;
+    if (!boardsQuery.isFetched || boards.length > 0 || bootstrapCreatedRef.current) return;
+    bootstrapCreatedRef.current = true;
     const initialImages = assets.filter(isImageAsset).slice(0, 4);
-    if (initialImages.length > 0) {
-      setNodes(
-        initialImages.map((a, idx) => ({
-          id: `node_${a.id}`,
-          assetId: a.id,
-          x: 40 + (idx % 2) * 280,
-          y: 36 + Math.floor(idx / 2) * 260,
-          badge: a.kind === 'generated_image' ? '生成图' : '参考图',
-        }))
-      );
-      setInitialized(true);
+    const seedNodes: CanvasNodeItem[] = initialImages.map((a, idx) => ({
+      id: `node_${a.id}`,
+      assetId: a.id,
+      x: 40 + (idx % 2) * 280,
+      y: 36 + Math.floor(idx / 2) * 260,
+      badge: a.kind === 'generated_image' ? '生成图' : '参考图',
+    }));
+    createBoardMutation.mutate({
+      title: '默认灵感画布',
+      nodes: seedNodes,
+      viewport: { x: 32, y: 28, zoom: 1 },
+    });
+  }, [boardsQuery.isFetched, boards.length, assets]);
+
+  // 切换画布时同步本地节点和视口
+  useEffect(() => {
+    if (!activeBoard) return;
+    if (activeBoardId !== activeBoard.id) {
+      setActiveBoardId(activeBoard.id);
     }
-  }, [assets, initialized]);
+    if (hydratedBoardRef.current !== activeBoard.id) {
+      hydratedBoardRef.current = activeBoard.id;
+      setNodes(activeBoard.nodes || []);
+      setPan({
+        x: activeBoard.viewport?.x ?? 32,
+        y: activeBoard.viewport?.y ?? 28,
+      });
+      setZoom(activeBoard.viewport?.zoom ?? 1);
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedNodeId(null);
+      setSaveState('saved');
+    }
+  }, [activeBoard, activeBoardId]);
+
+  const schedulePersist = useCallback(
+    (
+      nextNodes: CanvasNodeItem[],
+      nextViewport: { x: number; y: number; zoom: number },
+      boardId?: string | null
+    ) => {
+      const targetId = boardId ?? hydratedBoardRef.current;
+      if (!targetId) return;
+      setSaveState('saving');
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(async () => {
+        try {
+          const updated = await api.updateCanvasBoard(targetId, {
+            nodes: nextNodes,
+            viewport: nextViewport,
+          });
+          queryClient.setQueryData<CanvasBoardItem[]>(['canvas-boards'], (old) =>
+            (old ?? []).map((b) => (b.id === updated.id ? updated : b))
+          );
+          setSaveState('saved');
+        } catch {
+          setSaveState('saved');
+        }
+      }, 600);
+    },
+    [queryClient]
+  );
+
+  const commitNodes = useCallback(
+    (
+      updater: CanvasNodeItem[] | ((prev: CanvasNodeItem[]) => CanvasNodeItem[]),
+      recordUndo = true
+    ) => {
+      setNodes((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (recordUndo) {
+          setUndoStack((stack) => [...stack.slice(-24), prev]);
+          setRedoStack([]);
+        }
+        schedulePersist(next, { x: pan.x, y: pan.y, zoom });
+        return next;
+      });
+    },
+    [pan.x, pan.y, zoom, schedulePersist]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const previous = stack[stack.length - 1];
+      setNodes((current) => {
+        setRedoStack((r) => [...r.slice(-24), current]);
+        schedulePersist(previous, { x: pan.x, y: pan.y, zoom });
+        return previous;
+      });
+      return stack.slice(0, -1);
+    });
+  }, [pan.x, pan.y, zoom, schedulePersist]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const next = stack[stack.length - 1];
+      setNodes((current) => {
+        setUndoStack((u) => [...u.slice(-24), current]);
+        schedulePersist(next, { x: pan.x, y: pan.y, zoom });
+        return next;
+      });
+      return stack.slice(0, -1);
+    });
+  }, [pan.x, pan.y, zoom, schedulePersist]);
+
+  // 键盘快捷键：Cmd+Z 撤销 / Cmd+Shift+Z 重做
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
 
   const comfyMutation = useMutation({
     mutationFn: ({
@@ -121,7 +299,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
       edgeLabel,
       projectGroup,
     }: {
-      sourceNode: CanvasNode;
+      sourceNode: CanvasNodeItem;
       workflowType: ComfyWorkflowType;
       edgeLabel: string;
       projectGroup: string;
@@ -135,20 +313,22 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
         .then((res) => ({ res, sourceNode, edgeLabel })),
     onSuccess: ({ res, sourceNode, edgeLabel }) => {
       queryClient.invalidateQueries({ queryKey: ['assets'] });
-      const slot = findNonOverlappingSlot(sourceNode, nodes);
-      const newNode: CanvasNode = {
-        id: `node_${res.output_asset.id}_${Date.now()}`,
-        assetId: res.output_asset.id,
-        x: slot.x,
-        y: slot.y,
-        badge: edgeLabel,
-        parentNodeId: sourceNode.id,
-        edgeLabel,
-      };
-      setNodes((prev) => [...prev, newNode]);
-      setSelectedNodeId(newNode.id);
+      commitNodes((prev) => {
+        const slot = findNonOverlappingSlot(sourceNode, prev);
+        const newNode: CanvasNodeItem = {
+          id: `node_${res.output_asset.id}_${Date.now()}`,
+          assetId: res.output_asset.id,
+          x: slot.x,
+          y: slot.y,
+          badge: edgeLabel,
+          parentNodeId: sourceNode.id,
+          edgeLabel,
+        };
+        setSelectedNodeId(newNode.id);
+        return [...prev, newNode];
+      });
       setBusyNodeId(null);
-      showToast(`已在画布生成「${edgeLabel}」节点并归档`);
+      showToast(`已生成「${edgeLabel}」节点并自动保存`);
     },
     onError: (err: Error) => {
       setBusyNodeId(null);
@@ -157,12 +337,13 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
   });
 
   const variantMutation = useMutation({
-    mutationFn: ({ sourceNode, asset }: { sourceNode: CanvasNode; asset: AssetItem }) =>
+    mutationFn: ({ sourceNode, asset }: { sourceNode: CanvasNodeItem; asset: AssetItem }) =>
       api
         .generateStudioImages({
           prompt: `${asset.title} 商业影棚新角度变体展示`,
           style_preset: 'angle_45',
-          image_provider_id: imageProviders[0]?.id || 'local_image',
+          image_provider_id:
+            imageProviders.find((p) => p.configured)?.id || imageProviders[0]?.id || 'local_image',
           aspect_ratio: '1:1',
           count: 1,
           reference_asset_ids: [asset.id],
@@ -174,18 +355,20 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
       queryClient.invalidateQueries({ queryKey: ['assets'] });
       const created = res.assets[0];
       if (created) {
-        const slot = findNonOverlappingSlot(sourceNode, nodes);
-        const newNode: CanvasNode = {
-          id: `node_${created.id}_${Date.now()}`,
-          assetId: created.id,
-          x: slot.x,
-          y: slot.y,
-          badge: '变体图',
-          parentNodeId: sourceNode.id,
-          edgeLabel: '变体出图',
-        };
-        setNodes((prev) => [...prev, newNode]);
-        setSelectedNodeId(newNode.id);
+        commitNodes((prev) => {
+          const slot = findNonOverlappingSlot(sourceNode, prev);
+          const newNode: CanvasNodeItem = {
+            id: `node_${created.id}_${Date.now()}`,
+            assetId: created.id,
+            x: slot.x,
+            y: slot.y,
+            badge: '变体图',
+            parentNodeId: sourceNode.id,
+            edgeLabel: '变体出图',
+          };
+          setSelectedNodeId(newNode.id);
+          return [...prev, newNode];
+        });
       }
       setBusyNodeId(null);
       showToast('已生成衍生变体节点');
@@ -200,15 +383,14 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
     const found = projectGroups.find(([g]) => g === groupName);
     if (!found) return;
     const items = found[1].slice(0, 8);
-    setNodes(
-      items.map((a, idx) => ({
-        id: `node_${a.id}_${idx}`,
-        assetId: a.id,
-        x: 40 + (idx % 3) * 280,
-        y: 36 + Math.floor(idx / 3) * 260,
-        badge: a.kind === 'generated_image' ? '生成图' : '参考图',
-      }))
-    );
+    const nextNodes: CanvasNodeItem[] = items.map((a, idx) => ({
+      id: `node_${a.id}_${idx}`,
+      assetId: a.id,
+      x: 40 + (idx % 3) * 280,
+      y: 36 + Math.floor(idx / 3) * 260,
+      badge: a.kind === 'generated_image' ? '生成图' : '参考图',
+    }));
+    commitNodes(nextNodes);
     setPan({ x: 32, y: 28 });
     setZoom(1);
     setSelectedNodeId(null);
@@ -217,7 +399,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
 
   const handleAutoArrange = () => {
     const roots = nodes.filter((n) => !n.parentNodeId);
-    const childrenByParent = new Map<string, CanvasNode[]>();
+    const childrenByParent = new Map<string, CanvasNodeItem[]>();
     for (const n of nodes) {
       if (n.parentNodeId) {
         const list = childrenByParent.get(n.parentNodeId) ?? [];
@@ -225,7 +407,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
         childrenByParent.set(n.parentNodeId, list);
       }
     }
-    const arranged: CanvasNode[] = [];
+    const arranged: CanvasNodeItem[] = [];
     let rowY = 36;
     for (const root of roots) {
       arranged.push({ ...root, x: 48, y: rowY });
@@ -242,9 +424,29 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
         rowY += 260;
       }
     }
-    setNodes(arranged);
+    commitNodes(arranged);
     setPan({ x: 24, y: 24 });
     setZoom(1);
+  };
+
+  const handleSaveBoardTitle = async () => {
+    if (!activeBoard || !renameDraft.trim()) {
+      setRenaming(false);
+      return;
+    }
+    try {
+      const updated = await api.updateCanvasBoard(activeBoard.id, {
+        title: renameDraft.trim(),
+      });
+      queryClient.setQueryData<CanvasBoardItem[]>(['canvas-boards'], (old) =>
+        (old ?? []).map((b) => (b.id === updated.id ? updated : b))
+      );
+      showToast('画布名称已更新');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重命名失败');
+    } finally {
+      setRenaming(false);
+    }
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -256,12 +458,14 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
       startClientY: e.clientY,
       origX: pan.x,
       origY: pan.y,
+      moved: false,
     };
   };
 
-  const handleNodePointerDown = (e: React.PointerEvent<HTMLDivElement>, node: CanvasNode) => {
+  const handleNodePointerDown = (e: React.PointerEvent<HTMLDivElement>, node: CanvasNodeItem) => {
     e.stopPropagation();
     setSelectedNodeId(node.id);
+    dragSnapshotRef.current = nodes;
     dragState.current = {
       type: 'node',
       nodeId: node.id,
@@ -269,6 +473,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
       startClientY: e.clientY,
       origX: node.x,
       origY: node.y,
+      moved: false,
     };
   };
 
@@ -277,6 +482,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
     if (!d) return;
     const dx = e.clientX - d.startClientX;
     const dy = e.clientY - d.startClientY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) d.moved = true;
     if (d.type === 'pan') {
       setPan({ x: d.origX + dx, y: d.origY + dy });
     } else if (d.type === 'node' && d.nodeId) {
@@ -289,19 +495,39 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
   };
 
   const handlePointerUp = () => {
+    const d = dragState.current;
     dragState.current = null;
+    if (!d || !d.moved) {
+      dragSnapshotRef.current = null;
+      return;
+    }
+    if (d.type === 'node' && dragSnapshotRef.current) {
+      setUndoStack((stack) => [...stack.slice(-24), dragSnapshotRef.current!]);
+      setRedoStack([]);
+      dragSnapshotRef.current = null;
+    }
+    schedulePersist(nodes, { x: pan.x, y: pan.y, zoom });
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const delta = e.deltaY > 0 ? -0.08 : 0.08;
+    const nextZoom = Math.max(0.5, Math.min(1.6, Number((zoom + delta).toFixed(2))));
+    setZoom(nextZoom);
+    schedulePersist(nodes, { x: pan.x, y: pan.y, zoom: nextZoom });
   };
 
   const handleUploadFiles = async (files: File[]) => {
     if (files.length === 0) return;
     setIsUploading(true);
     try {
-      const addedNodes: CanvasNode[] = [];
+      const addedNodes: CanvasNodeItem[] = [];
       for (const [idx, file] of files.entries()) {
         const base = file.name.replace(/\.[^.]+$/, '') || '画布素材';
         const created = await api.uploadAsset({
           file,
-          groupName: '灵感画布',
+          groupName: activeBoard?.title || '灵感画布',
           tagHandle: base.slice(0, 12),
           title: base,
           kind: 'product_image',
@@ -316,7 +542,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
         });
       }
       queryClient.invalidateQueries({ queryKey: ['assets'] });
-      setNodes((prev) => [...prev, ...addedNodes]);
+      commitNodes((prev) => [...prev, ...addedNodes]);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '上传失败');
     } finally {
@@ -338,12 +564,89 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId) || null;
   const selectedAsset = selectedNode ? assetsById[selectedNode.assetId] || null : null;
+  const selectedParentNode = selectedNode?.parentNodeId
+    ? nodes.find((n) => n.id === selectedNode.parentNodeId) || null
+    : null;
+  const selectedParentAsset = selectedParentNode ? assetsById[selectedParentNode.assetId] || null : null;
 
   return (
     <div className="space-y-3.5">
-      {/* 顶部画布控制条 */}
+      {/* 顶部多画布与控制栏 */}
       <div className="rounded-[20px] bg-white border border-black/[0.06] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-[0_1px_6px_rgba(15,23,42,0.03)]">
         <div className="flex flex-wrap items-center gap-2">
+          {/* 多画布切换与重命名 */}
+          <div className="inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-[#FFF4ED] border border-[#FED7AA]">
+            {renaming ? (
+              <input
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={handleSaveBoardTitle}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveBoardTitle();
+                  if (e.key === 'Escape') setRenaming(false);
+                }}
+                className="w-[128px] bg-white px-2 py-0.5 rounded-full text-[12px] font-medium text-[#1D1D1F] outline-none"
+              />
+            ) : (
+              <>
+                <select
+                  value={activeBoard?.id || ''}
+                  onChange={(e) => {
+                    setActiveBoardId(e.target.value);
+                  }}
+                  className="bg-transparent text-[12px] font-semibold text-[#EA580C] outline-none cursor-pointer max-w-[150px]"
+                >
+                  {boards.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title}
+                    </option>
+                  ))}
+                </select>
+                {activeBoard && (
+                  <button
+                    type="button"
+                    title="重命名画布"
+                    onClick={() => {
+                      setRenameDraft(activeBoard.title);
+                      setRenaming(true);
+                    }}
+                    className="w-5 h-5 rounded-full hover:bg-white/70 text-[#EA580C] flex items-center justify-center cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={createBoardMutation.isPending}
+            onClick={() =>
+              createBoardMutation.mutate({
+                title: `灵感画布 ${boards.length + 1}`,
+                nodes: [],
+                viewport: { x: 32, y: 28, zoom: 1 },
+              })
+            }
+            className="h-8 px-3 rounded-full bg-[#F6F5FC] hover:bg-black/[0.06] text-[12px] font-medium text-[#374151] inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>新建画布</span>
+          </button>
+
+          {boards.length > 1 && activeBoard && (
+            <button
+              type="button"
+              title="删除当前画布"
+              onClick={() => deleteBoardMutation.mutate(activeBoard.id)}
+              className="w-8 h-8 rounded-full bg-[#F6F5FC] hover:bg-red-50 text-[#6B7280] hover:text-red-600 flex items-center justify-center cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           <div className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-[#FAFAFD] border border-black/[0.08]">
             <FolderOpen className="w-3.5 h-3.5 text-[#F97316]" />
             <select
@@ -383,9 +686,46 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
         </div>
 
         <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-[#6E6E73] inline-flex items-center gap-1 mr-1">
+            {saveState === 'saving' ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin text-[#F97316]" />
+                <span>保存中</span>
+              </>
+            ) : (
+              <>
+                <Check className="w-3 h-3 text-emerald-600" />
+                <span>已保存</span>
+              </>
+            )}
+          </span>
+
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+            title="撤销"
+            disabled={undoStack.length === 0}
+            onClick={handleUndo}
+            className="w-8 h-8 rounded-full bg-[#F6F5FC] hover:bg-black/[0.06] flex items-center justify-center text-[#374151] cursor-pointer disabled:opacity-35"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="重做"
+            disabled={redoStack.length === 0}
+            onClick={handleRedo}
+            className="w-8 h-8 rounded-full bg-[#F6F5FC] hover:bg-black/[0.06] flex items-center justify-center text-[#374151] cursor-pointer disabled:opacity-35"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = Math.max(0.5, Number((zoom - 0.15).toFixed(2)));
+              setZoom(next);
+              schedulePersist(nodes, { x: pan.x, y: pan.y, zoom: next });
+            }}
             className="w-8 h-8 rounded-full bg-[#F6F5FC] hover:bg-black/[0.06] flex items-center justify-center text-[#374151] cursor-pointer"
           >
             <Minus className="w-3.5 h-3.5" />
@@ -395,16 +735,22 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.15).toFixed(2))))}
+            onClick={() => {
+              const next = Math.min(1.5, Number((zoom + 0.15).toFixed(2)));
+              setZoom(next);
+              schedulePersist(nodes, { x: pan.x, y: pan.y, zoom: next });
+            }}
             className="w-8 h-8 rounded-full bg-[#F6F5FC] hover:bg-black/[0.06] flex items-center justify-center text-[#374151] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
+            title="重置画布视图"
             onClick={() => {
               setZoom(1);
               setPan({ x: 32, y: 28 });
+              schedulePersist(nodes, { x: 32, y: 28, zoom: 1 });
             }}
             className="w-8 h-8 rounded-full bg-[#F6F5FC] hover:bg-black/[0.06] flex items-center justify-center text-[#374151] cursor-pointer"
           >
@@ -413,7 +759,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
         </div>
       </div>
 
-      {/* 节点快捷衍生动作条（选中任意图片节点后亮起） */}
+      {/* 选中节点衍生动作条 */}
       {selectedNode && selectedAsset && (
         <div className="rounded-[18px] bg-white border border-[#F97316]/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-[0_4px_18px_rgba(249,115,22,0.08)]">
           <div className="flex items-center gap-2 min-w-0">
@@ -428,6 +774,24 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+            {selectedParentAsset && (
+              <button
+                type="button"
+                onClick={() =>
+                  setCompareState({
+                    beforeUrl: selectedParentAsset.file_url,
+                    afterUrl: selectedAsset.file_url,
+                    beforeLabel: selectedParentAsset.title,
+                    afterLabel: `${selectedNode.badge} · ${selectedAsset.title}`,
+                  })
+                }
+                className="h-8 px-3 rounded-full bg-[#1D1D1F] hover:bg-black text-white font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Columns2 className="w-3.5 h-3.5 text-[#F97316]" />
+                <span>对比原图</span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={busyNodeId !== null}
@@ -507,7 +871,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
             <button
               type="button"
               onClick={() => {
-                setNodes((prev) => prev.filter((n) => n.id !== selectedNode.id));
+                commitNodes((prev) => prev.filter((n) => n.id !== selectedNode.id));
                 setSelectedNodeId(null);
               }}
               className="w-8 h-8 rounded-full hover:bg-red-50 text-[#9CA3AF] hover:text-red-600 flex items-center justify-center cursor-pointer"
@@ -524,6 +888,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
+        onWheel={handleWheel}
         style={{
           backgroundImage: 'radial-gradient(rgba(15,23,42,0.11) 1px, transparent 1px)',
           backgroundSize: `${22 * zoom}px ${22 * zoom}px`,
@@ -539,7 +904,7 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
           className="absolute inset-0"
         >
           {/* SVG 衍生关系贝塞尔连线层 */}
-          <svg className="absolute inset-0 w-[3000px] h-[2400px] pointer-events-none overflow-visible">
+          <svg className="absolute inset-0 w-[3200px] h-[2400px] pointer-events-none overflow-visible">
             <defs>
               <marker
                 id="canvas-arrow"
@@ -655,14 +1020,14 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
       <MediaPickerModal
         open={pickerOpen}
         sessionId={null}
-        sessionTitle="灵感画布"
+        sessionTitle={activeBoard?.title || '灵感画布'}
         assets={assets}
         attachedAssetIds={nodes.map((n) => n.assetId)}
         isUploading={isUploading}
         onClose={() => setPickerOpen(false)}
         onUploadFiles={handleUploadFiles}
         onToggleAttach={(asset) => {
-          setNodes((prev) => {
+          commitNodes((prev) => {
             if (prev.some((n) => n.assetId === asset.id)) {
               return prev.filter((n) => n.assetId !== asset.id);
             }
@@ -678,6 +1043,15 @@ export function CanvasStudioPage({ assets, imageProviders }: CanvasStudioPagePro
             ];
           });
         }}
+      />
+
+      <ImageCompareModal
+        open={Boolean(compareState)}
+        beforeUrl={compareState?.beforeUrl || ''}
+        afterUrl={compareState?.afterUrl || ''}
+        beforeLabel={compareState?.beforeLabel}
+        afterLabel={compareState?.afterLabel}
+        onClose={() => setCompareState(null)}
       />
     </div>
   );

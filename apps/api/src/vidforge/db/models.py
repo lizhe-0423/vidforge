@@ -162,3 +162,16 @@ class BrandKitORM(Base):
     default_aspect_ratio: Mapped[str] = mapped_column(String(16), default="9:16")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class CanvasBoardORM(Base):
+    """持久化 AI 灵感画布表：支持多块命名画布与节点衍生连线自动保存，刷新不丢失。"""
+
+    __tablename__ = "canvas_boards"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    title: Mapped[str] = mapped_column(String(160), default="默认灵感画布")
+    nodes_json: Mapped[list[dict[str, Any]]] = mapped_column(JsonColumn, default=list)
+    viewport_json: Mapped[dict[str, Any]] = mapped_column(JsonColumn, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

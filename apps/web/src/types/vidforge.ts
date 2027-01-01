@@ -281,6 +281,7 @@ export interface FlowDefaultSettings {
   voice_id: string;
   deep_thinking: boolean;
   best_of_n?: boolean;
+  brand_kit_id?: string | null;
 }
 
 export interface FlowProjectMemory {
@@ -392,4 +393,36 @@ export interface EngineRecommendation {
   video_provider_id: string;
   video_provider_name: string;
   reason: string;
+}
+
+export interface CanvasNodeItem {
+  id: string;
+  assetId: string;
+  x: number;
+  y: number;
+  badge: string;
+  parentNodeId?: string | null;
+  edgeLabel?: string | null;
+}
+
+export interface CanvasBoardItem {
+  id: string;
+  title: string;
+  nodes: CanvasNodeItem[];
+  viewport: { x: number; y: number; zoom: number };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SocialCopyItem {
+  platform: 'xiaohongshu' | 'tiktok' | 'instagram' | 'facebook';
+  platform_label: string;
+  headline: string;
+  caption: string;
+  hashtags: string[];
+}
+
+export interface SocialCopyBundle {
+  project_id: string;
+  items: SocialCopyItem[];
 }

@@ -53,6 +53,8 @@ export function ProjectWorkspace({
   const [redrawingKeyframeId, setRedrawingKeyframeId] = useState<string | null>(null);
   const [redrawingShotId, setRedrawingShotId] = useState<string | null>(null);
   const [promotingShotId, setPromotingShotId] = useState<string | null>(null);
+  const [extendingShotId, setExtendingShotId] = useState<string | null>(null);
+  const [upscalingShotId, setUpscalingShotId] = useState<string | null>(null);
   const [synthesizingShotId, setSynthesizingShotId] = useState<string | null>(null);
 
   const refreshProjects = () => queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -208,6 +210,32 @@ export function ProjectWorkspace({
     },
   });
 
+  const extendShotMutation = useMutation({
+    mutationFn: (shotId: string) => api.extendShot(project.id, shotId, { extra_sec: 5 }),
+    onSuccess: () => {
+      setExtendingShotId(null);
+      refreshProjects();
+      showToast('已无缝续写延长 5 秒');
+    },
+    onError: (err: Error) => {
+      setExtendingShotId(null);
+      showToast(err.message);
+    },
+  });
+
+  const upscaleShotMutation = useMutation({
+    mutationFn: (shotId: string) => api.upscaleShot(project.id, shotId, { resolution: '1080p' }),
+    onSuccess: () => {
+      setUpscalingShotId(null);
+      refreshProjects();
+      showToast('已完成 1080p 高清超分增强');
+    },
+    onError: (err: Error) => {
+      setUpscalingShotId(null);
+      showToast(err.message);
+    },
+  });
+
   const ttsMutation = useMutation({
     mutationFn: (payload: { voice_id?: string; shot_id?: string | null }) =>
       api.generateTts(project.id, payload),
@@ -345,6 +373,8 @@ export function ProjectWorkspace({
           isGeneratingTts={ttsMutation.isPending && synthesizingShotId === null}
           redrawingShotId={redrawingShotId}
           promotingShotId={promotingShotId}
+          extendingShotId={extendingShotId}
+          upscalingShotId={upscalingShotId}
           synthesizingShotId={synthesizingShotId}
           onGenerateAllVideos={() => generateVideosMutation.mutate()}
           onGenerateAllTts={(voiceId) => {
@@ -358,6 +388,14 @@ export function ProjectWorkspace({
           onPromoteDraftShot={(shotId) => {
             setPromotingShotId(shotId);
             promoteDraftMutation.mutate(shotId);
+          }}
+          onExtendShot={(shotId) => {
+            setExtendingShotId(shotId);
+            extendShotMutation.mutate(shotId);
+          }}
+          onUpscaleShot={(shotId) => {
+            setUpscalingShotId(shotId);
+            upscaleShotMutation.mutate(shotId);
           }}
           onRedrawShotTts={(shotId, voiceId) => {
             setSynthesizingShotId(shotId);

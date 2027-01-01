@@ -1,5 +1,7 @@
 import {
   ArrowRight,
+  ArrowUpRight,
+  FastForward,
   Film,
   Image as ImageIcon,
   Link2,
@@ -22,10 +24,14 @@ interface ProductionStepProps {
   redrawingShotId: string | null;
   synthesizingShotId: string | null;
   promotingShotId?: string | null;
+  extendingShotId?: string | null;
+  upscalingShotId?: string | null;
   onGenerateAllVideos: () => void;
   onGenerateAllTts: (voiceId: string) => void;
   onRedrawShot: (shotId: string) => void;
   onPromoteDraftShot?: (shotId: string) => void;
+  onExtendShot?: (shotId: string) => void;
+  onUpscaleShot?: (shotId: string) => void;
   onRedrawShotTts: (shotId: string, voiceId: string) => void;
   onNextStep: () => void;
 }
@@ -38,10 +44,14 @@ export function ProductionStep({
   redrawingShotId,
   synthesizingShotId,
   promotingShotId = null,
+  extendingShotId = null,
+  upscalingShotId = null,
   onGenerateAllVideos,
   onGenerateAllTts,
   onRedrawShot,
   onPromoteDraftShot,
+  onExtendShot,
+  onUpscaleShot,
   onRedrawShotTts,
   onNextStep,
 }: ProductionStepProps) {
@@ -261,16 +271,46 @@ export function ProductionStep({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-black/[0.05] flex items-center gap-1.5">
+              <div className="pt-2 border-t border-black/[0.05] flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={isShotRedrawing}
                   onClick={() => onRedrawShot(shot.id)}
-                  className="flex-1 h-7 rounded-lg bg-[#FAFAFC] hover:bg-[#FFF4ED] border border-black/[0.08] text-[11px] font-medium text-[#1D1D1F] hover:text-[#EA580C] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
+                  className="flex-1 min-w-[96px] h-7 rounded-lg bg-[#FAFAFC] hover:bg-[#FFF4ED] border border-black/[0.08] text-[11px] font-medium text-[#1D1D1F] hover:text-[#EA580C] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45"
                 >
                   <RotateCw className="w-3 h-3" />
-                  <span>{shot.video_url ? '重抽此镜视频' : '单独生成此镜'}</span>
+                  <span>{shot.video_url ? '重抽视频' : '单独生成'}</span>
                 </button>
+                {shot.video_url && onExtendShot && (
+                  <button
+                    type="button"
+                    disabled={extendingShotId === shot.id}
+                    onClick={() => onExtendShot(shot.id)}
+                    className="h-7 px-2 rounded-lg bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[11px] font-medium text-[#4F46E5] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    {extendingShotId === shot.id ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <FastForward className="w-3 h-3" />
+                    )}
+                    <span>续写 5 秒</span>
+                  </button>
+                )}
+                {shot.video_url && onUpscaleShot && (
+                  <button
+                    type="button"
+                    disabled={upscalingShotId === shot.id}
+                    onClick={() => onUpscaleShot(shot.id)}
+                    className="h-7 px-2 rounded-lg bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[11px] font-medium text-[#047857] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    {upscalingShotId === shot.id ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <ArrowUpRight className="w-3 h-3" />
+                    )}
+                    <span>超分 1080p</span>
+                  </button>
+                )}
                 {shot.is_draft && shot.external_job_id && onPromoteDraftShot && (
                   <button
                     type="button"

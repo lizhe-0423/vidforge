@@ -7,7 +7,7 @@ import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vidforge.core.events import event_bus
@@ -17,6 +17,7 @@ from vidforge.domain.schemas import (
     AddShotRequest,
     AssetItem,
     BrandKitItem,
+    CanvasBoardItem,
     CarouselDeckResponse,
     CarouselSlideOutput,
     ComfyUiStatusResponse,
@@ -24,12 +25,14 @@ from vidforge.domain.schemas import (
     ComfyUiTaskResult,
     ComposeProjectRequest,
     CreateBrandKitRequest,
+    CreateCanvasBoardRequest,
     CreateFlowSessionRequest,
     CreateProjectRequest,
     DictionaryConfig,
     EngineRecommendation,
     EnhancePromptRequest,
     EnhancePromptResponse,
+    ExtendShotRequest,
     FlowSession,
     GenerateCarouselRequest,
     GenerateStudioImagesRequest,
@@ -44,14 +47,17 @@ from vidforge.domain.schemas import (
     RedrawShotRequest,
     RenameAssetGroupRequest,
     SendFlowMessageRequest,
+    SocialCopyBundle,
     StrategyMeta,
     StudioImageBatchResponse,
     TemplateMeta,
     UpdateApprovalRequest,
     UpdateBrandKitRequest,
+    UpdateCanvasBoardRequest,
     UpdateFlowSettingsRequest,
     UpdateScriptRequest,
     UpdateShotRequest,
+    UpscaleShotRequest,
     VideoProject,
     ViralRecipe,
     VoiceMeta,
@@ -969,3 +975,137 @@ async def delete_brand_kit(
     if not deleted:
         raise HTTPException(status_code=404, detail="定妆风格卡不存在")
     return {"deleted": True}
+
+
+@router.get(
+    "/canvas/boards",
+    response_model=list[CanvasBoardItem],
+    summary="获取持久化灵感画布列表",
+)
+async def list_canvas_boards(facade: FacadeDep) -> list[CanvasBoardItem]:
+    return await facade.list_canvas_boards()
+
+
+@router.post(
+    "/canvas/boards",
+    response_model=CanvasBoardItem,
+    summary="新建持久化灵感画布",
+)
+async def create_canvas_board(
+    payload: CreateCanvasBoardRequest,
+    facade: FacadeDep,
+) -> CanvasBoardItem:
+    return await facade.create_canvas_board(payload)
+
+
+@router.patch(
+    "/canvas/boards/{board_id}",
+    response_model=CanvasBoardItem,
+    summary="保存画布节点布局、连线或标题",
+)
+async def update_canvas_board(
+    board_id: Annotated[str, Path(description="画布唯一标识")],
+    payload: UpdateCanvasBoardRequest,
+    facade: FacadeDep,
+) -> CanvasBoardItem:
+    try:
+        return await facade.update_canvas_board(board_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/canvas/boards/{board_id}",
+    summary="删除指定灵感画布",
+)
+async def delete_canvas_board(
+    board_id: Annotated[str, Path(description="画布唯一标识")],
+    facade: FacadeDep,
+) -> dict[str, bool]:
+    deleted = await facade.delete_canvas_board(board_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="画布不存在")
+    return {"deleted": True}
+
+
+@router.post(
+    "/projects/{project_id}/duplicate",
+    response_model=VideoProject,
+    summary="一键复用项目为新草稿",
+)
+async def duplicate_project(
+    project_id: Annotated[str, Path(description="源项目唯一标识")],
+    facade: FacadeDep,
+) -> VideoProject:
+    try:
+        return await facade.duplicate_project(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post(
+    "/projects/{project_id}/social-copy",
+    response_model=SocialCopyBundle,
+    summary="一键生成四平台社媒发布文案与标签",
+)
+async def generate_social_copy(
+    project_id: Annotated[str, Path(description="项目唯一标识")],
+    facade: FacadeDep,
+) -> SocialCopyBundle:
+    try:
+        return await facade.generate_social_copy(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get(
+    "/projects/{project_id}/export.zip",
+    summary="一键打包下载完整商业发布包 ZIP",
+)
+async def export_project_zip(
+    project_id: Annotated[str, Path(description="项目唯一标识")],
+    facade: FacadeDep,
+) -> Response:
+    try:
+        raw_bytes, filename = await facade.build_project_export_zip(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=raw_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post(
+    "/projects/{project_id}/shots/{shot_id}/extend",
+    response_model=VideoProject,
+    summary="镜头无缝续写延长",
+)
+async def extend_shot(
+    project_id: Annotated[str, Path(description="项目唯一标识")],
+    shot_id: Annotated[str, Path(description="镜头唯一标识")],
+    payload: ExtendShotRequest,
+    facade: FacadeDep,
+) -> VideoProject:
+    try:
+        return await facade.extend_shot(project_id, shot_id, payload)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/projects/{project_id}/shots/{shot_id}/upscale",
+    response_model=VideoProject,
+    summary="镜头高清超分放大至 1080p 或 4K",
+)
+async def upscale_shot(
+    project_id: Annotated[str, Path(description="项目唯一标识")],
+    shot_id: Annotated[str, Path(description="镜头唯一标识")],
+    payload: UpscaleShotRequest,
+    facade: FacadeDep,
+) -> VideoProject:
+    try:
+        return await facade.upscale_shot(project_id, shot_id, payload)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

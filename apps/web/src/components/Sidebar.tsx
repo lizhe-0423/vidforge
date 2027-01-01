@@ -1,4 +1,4 @@
-import { Clapperboard, FolderKanban, MessageSquare, Play } from 'lucide-react';
+import { Clapperboard, FolderKanban, MessageSquare, Play, Search } from 'lucide-react';
 
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { NavPage } from '../types/vidforge';
@@ -6,6 +6,7 @@ import type { NavPage } from '../types/vidforge';
 interface SidebarProps {
   assetCount: number;
   serviceOnline: boolean;
+  onOpenCommandPalette?: () => void;
 }
 
 const NAV_ITEMS: { id: NavPage; label: string; icon: typeof Clapperboard }[] = [
@@ -14,7 +15,7 @@ const NAV_ITEMS: { id: NavPage; label: string; icon: typeof Clapperboard }[] = [
   { id: 'assets', label: '资产库', icon: FolderKanban },
 ];
 
-export function Sidebar({ assetCount, serviceOnline }: SidebarProps) {
+export function Sidebar({ assetCount, serviceOnline, onOpenCommandPalette }: SidebarProps) {
   const { activePage, setActivePage } = useWorkspaceStore();
 
   return (
@@ -34,7 +35,23 @@ export function Sidebar({ assetCount, serviceOnline }: SidebarProps) {
         />
       </div>
 
-      <nav className="flex-1 px-2.5 pt-3 space-y-1">
+      <div className="px-2.5 pt-2">
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          className="w-full h-8 px-2.5 rounded-xl bg-[#F6F5FC] hover:bg-black/[0.06] border border-black/[0.05] text-[12px] text-[#6B7280] flex items-center justify-between cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Search className="w-3.5 h-3.5 text-[#8E8E93]" />
+            <span>快捷跳转</span>
+          </span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-black/[0.07] text-[#8E8E93] font-medium">
+            ⌘K
+          </span>
+        </button>
+      </div>
+
+      <nav className="flex-1 px-2.5 pt-2.5 space-y-1">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activePage === item.id;

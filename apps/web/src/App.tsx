@@ -1,6 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 
 import { api } from './api/client';
+import { CommandPalette } from './components/CommandPalette';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { AssetsPage } from './pages/AssetsPage';
@@ -16,6 +19,18 @@ import { useWorkspaceStore } from './store/useWorkspaceStore';
 
 export default function App() {
   const { activePage, studioTab, assetsTab, activeProjectId, toastMessage } = useWorkspaceStore();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const templatesQuery = useQuery({ queryKey: ['templates'], queryFn: api.listTemplates });
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.listProviders });
@@ -27,6 +42,10 @@ export default function App() {
   const dictQuery = useQuery({ queryKey: ['dictionaries'], queryFn: api.getDictionaries });
   const assetsQuery = useQuery({ queryKey: ['assets'], queryFn: () => api.listAssets() });
   const brandKitsQuery = useQuery({ queryKey: ['brand-kits'], queryFn: api.listBrandKits });
+  const canvasBoardsQuery = useQuery({
+    queryKey: ['canvas-boards'],
+    queryFn: api.listCanvasBoards,
+  });
   const recipesQuery = useQuery({ queryKey: ['recipes'], queryFn: api.listRecipes });
   const projectsQuery = useQuery({
     queryKey: ['projects'],
@@ -47,13 +66,19 @@ export default function App() {
   const dictionaries = dictQuery.data ?? { asset_categories: [], languages: ['中文', 'English'] };
   const assets = assetsQuery.data ?? [];
   const brandKits = brandKitsQuery.data ?? [];
+  const canvasBoards = canvasBoardsQuery.data ?? [];
   const recipes = recipesQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
   const inProjectWorkspace = activePage === 'studio' && Boolean(activeProjectId);
 
   return (
+    <ErrorBoundary>
     <div className="flex min-h-screen w-full bg-[#F6F5FC] text-[#1D1D1F]">
-      <Sidebar assetCount={assets.length} serviceOnline={!templatesQuery.isError} />
+      <Sidebar
+        assetCount={assets.length}
+        serviceOnline={!templatesQuery.isError}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
+      />
 
       <div className="flex-1 flex flex-col min-w-0">
         <TopBar />
@@ -73,6 +98,7 @@ export default function App() {
               providers={providers}
               imageProviders={imageProviders}
               voices={voices}
+              brandKits={brandKits}
             />
           )}
 
@@ -116,11 +142,20 @@ export default function App() {
         </main>
       </div>
 
+      <CommandPalette
+        open={paletteOpen}
+        projects={projects}
+        brandKits={brandKits}
+        canvasBoards={canvasBoards}
+        onClose={() => setPaletteOpen(false)}
+      />
+
       {toastMessage && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-2xl bg-[#1D1D1F] text-white text-[12px] font-medium shadow-xl">
           {toastMessage}
         </div>
       )}
     </div>
+    </ErrorBoundary>
   );
 }

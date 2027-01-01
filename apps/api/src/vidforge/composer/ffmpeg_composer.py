@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from pathlib import Path
 
 from vidforge.composer.base import RenderArtifact, RenderContext, VideoComposer
@@ -68,6 +69,123 @@ async def probe_video_qa(video_path: Path) -> dict[str, object]:
         "file_size_mb": size_mb,
         "notes": "音视频流与封装自检通过" if passed else "视频流异常或时长不足",
     }
+
+
+def build_srt_content(shots: Sequence[object]) -> str:
+    """将分镜字幕导出为标准 SRT 时间轴文件，便于剪映、Premiere 与海外矩阵直接复用。"""
+
+    def _fmt(sec: float) -> str:
+        ms_total = max(0, int(round(sec * 1000)))
+        hh = ms_total // 3_600_000
+        mm = (ms_total % 3_600_000) // 60_000
+        ss = (ms_total % 60_000) // 1000
+        ms = ms_total % 1000
+        return f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
+
+    blocks: list[str] = []
+    cursor = 0.0
+    seq = 1
+    for shot in shots:
+        dur = float(getattr(shot, "duration_sec", 0.0) or 0.0)
+        text = str(getattr(shot, "subtitle_text", "") or getattr(shot, "title", "")).strip()
+        start = cursor
+        end = cursor + max(0.5, dur)
+        cursor = end
+        if not text:
+            continue
+        blocks.append(f"{seq}\n{_fmt(start)} --> {_fmt(end)}\n{text}\n")
+        seq += 1
+    return "\n".join(blocks)
+
+
+async def upscale_video_ffmpeg(
+    input_path: Path,
+    output_path: Path,
+    *,
+    resolution: str = "1080p",
+    aspect_ratio: str = "9:16",
+) -> Path:
+    """高质量 Lanczos + 影棚锐化视频超分放大（1080p / 4K），保留原始音轨。"""
+
+    short = 2160 if resolution == "4k" else 1080
+    if aspect_ratio == "16:9":
+        w, h = round(short * 16 / 9), short
+    elif aspect_ratio == "1:1":
+        w, h = short, short
+    else:
+        w, h = short, round(short * 16 / 9)
+    w -= w % 2
+    h -= h % 2
+    vf = (
+        f"scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=increase,"
+        f"crop={w}:{h},unsharp=5:5:0.75:5:5:0.0,format=yuv420p"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(input_path),
+        "-vf",
+        vf,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "18",
+        "-c:a",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+    await run_ffmpeg(cmd)
+    return output_path
+
+
+async def concat_two_videos(
+    first_path: Path,
+    second_path: Path,
+    output_path: Path,
+    *,
+    aspect_ratio: str = "9:16",
+) -> Path:
+    """无缝拼接原镜头与续写镜头，统一帧率与色彩空间。"""
+
+    w, h = _dimensions(aspect_ratio)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(first_path),
+        "-i",
+        str(second_path),
+        "-filter_complex",
+        (
+            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p[v0];"
+            f"[1:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p[v1];"
+            "[0:a]aformat=sample_rates=44100:channel_layouts=stereo[a0];"
+            "[1:a]aformat=sample_rates=44100:channel_layouts=stereo[a1];"
+            "[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]"
+        ),
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+    await run_ffmpeg(cmd)
+    return output_path
 
 
 async def extract_last_frame(video_path: Path, output_path: Path) -> Path | None:

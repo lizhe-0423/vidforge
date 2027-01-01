@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 import time
 import uuid
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,13 +24,22 @@ import vidforge.templates  # noqa: F401
 from vidforge.agent.consistency import BestImageSelector, ReferenceImageSelector
 from vidforge.agent.flow_agent import FlowDirectorAgent
 from vidforge.composer.base import RenderContext
-from vidforge.composer.ffmpeg_composer import BaseFFmpegComposer, extract_last_frame, probe_video_qa
+from vidforge.composer.ffmpeg_composer import (
+    BaseFFmpegComposer,
+    build_srt_content,
+    concat_two_videos,
+    extract_last_frame,
+    probe_video_qa,
+    upscale_video_ffmpeg,
+)
 from vidforge.composer.graphics import render_carousel_slide_card
+from vidforge.composer.subtitle_engine import build_karaoke_ass_content
 from vidforge.core.events import event_bus
 from vidforge.core.storage import MediaStorage
 from vidforge.db.repository import (
     AssetRepository,
     BrandKitRepository,
+    CanvasBoardRepository,
     FlowSessionRepository,
     OpenApiJobRepository,
     ProjectRepository,
@@ -41,6 +53,7 @@ from vidforge.domain.schemas import (
     AddShotRequest,
     AssetItem,
     BrandKitItem,
+    CanvasBoardItem,
     CarouselDeckResponse,
     CarouselSlideOutput,
     ComfyUiStatusResponse,
@@ -49,12 +62,14 @@ from vidforge.domain.schemas import (
     ComposeProjectRequest,
     ComposeResult,
     CreateBrandKitRequest,
+    CreateCanvasBoardRequest,
     CreateFlowSessionRequest,
     CreateProjectRequest,
     DictionaryConfig,
     EngineRecommendation,
     EnhancePromptRequest,
     EnhancePromptResponse,
+    ExtendShotRequest,
     FlowChatMessage,
     FlowDefaultSettings,
     FlowProjectMemory,
@@ -79,15 +94,19 @@ from vidforge.domain.schemas import (
     SendFlowMessageRequest,
     ShotSourceType,
     ShotSpec,
+    SocialCopyBundle,
+    SocialCopyItem,
     Storyboard,
     StrategyMeta,
     StudioImageBatchResponse,
     TemplateConfigOverride,
     TemplateMeta,
     UpdateBrandKitRequest,
+    UpdateCanvasBoardRequest,
     UpdateFlowSettingsRequest,
     UpdateScriptRequest,
     UpdateShotRequest,
+    UpscaleShotRequest,
     VideoProject,
     ViralRecipe,
     VoiceMeta,
@@ -132,6 +151,7 @@ class VideoForgeFacade:
         self.provider_jobs_repo = ProviderJobRepository(session)
         self.open_jobs_repo = OpenApiJobRepository(session)
         self.brand_kits_repo = BrandKitRepository(session)
+        self.canvas_boards_repo = CanvasBoardRepository(session)
 
     async def list_templates(self, *, include_disabled: bool = False) -> list[TemplateMeta]:
         overrides = await self.config_repo.get_template_overrides()
@@ -1054,11 +1074,21 @@ class VideoForgeFacade:
                 "voice_id",
                 "deep_thinking",
                 "best_of_n",
+                "brand_kit_id",
             },
             exclude_none=True,
         )
+        if "brand_kit_id" in settings_patch and not settings_patch["brand_kit_id"]:
+            settings_patch["brand_kit_id"] = None
         if settings_patch:
             session.settings = session.settings.model_copy(update=settings_patch)
+        if session.settings.brand_kit_id:
+            kit = await self.brand_kits_repo.get(session.settings.brand_kit_id)
+            if kit is not None:
+                session.memory.subject_name = kit.name
+                session.memory.visual_style = kit.visual_style
+                if kit.selling_points:
+                    session.memory.knowledge_notes = "；".join(kit.selling_points)
 
         saved = await self.flow_repo.save(session)
         session_assets = await self.list_assets(session_id=session_id)
@@ -1084,8 +1114,14 @@ class VideoForgeFacade:
         assets_by_id = {a.id: a for a in all_assets}
         session_assets = [a for a in all_assets if a.metadata.get("session_id") == session_id]
 
-        # 合并显式附带的资产 ID 以及在输入文本中通过 @ 引用的资产
+        # 合并显式附带的资产 ID、绑定定妆卡锚点图以及在输入文本中通过 @ 引用的资产
         attached_ids = list(dict.fromkeys(req.attached_asset_ids))
+        if session.settings.brand_kit_id:
+            kit = await self.brand_kits_repo.get(session.settings.brand_kit_id)
+            if kit is not None:
+                for aid in kit.anchor_asset_ids:
+                    if aid not in attached_ids:
+                        attached_ids.append(aid)
         for asset in all_assets:
             if asset.tag_handle and asset.tag_handle in req.text and asset.id not in attached_ids:
                 attached_ids.append(asset.id)
@@ -1761,3 +1797,269 @@ class VideoForgeFacade:
             video_provider_name=chosen_vid.name,
             reason=reason,
         )
+
+    # ------------------------------------------------------------------
+    # 产品级扩展：持久化多画布、一键复制项目、镜头续写/超分放大、多平台文案与 ZIP 交付包
+    # ------------------------------------------------------------------
+
+    async def list_canvas_boards(self) -> list[CanvasBoardItem]:
+        return await self.canvas_boards_repo.list_all()
+
+    async def create_canvas_board(self, req: CreateCanvasBoardRequest) -> CanvasBoardItem:
+        now = datetime.now(UTC)
+        board = CanvasBoardItem(
+            id=f"cvs_{uuid.uuid4().hex[:10]}",
+            title=req.title.strip() or "新建灵感画布",
+            nodes=list(req.nodes),
+            viewport=dict(req.viewport),
+            created_at=now,
+            updated_at=now,
+        )
+        return await self.canvas_boards_repo.save(board)
+
+    async def update_canvas_board(
+        self, board_id: str, req: UpdateCanvasBoardRequest
+    ) -> CanvasBoardItem:
+        existing = await self.canvas_boards_repo.get(board_id)
+        if existing is None:
+            raise ValueError(f"画布不存在: {board_id}")
+        updated = existing.model_copy(
+            update={
+                "title": req.title.strip() if req.title is not None and req.title.strip() else existing.title,
+                "nodes": list(req.nodes) if req.nodes is not None else existing.nodes,
+                "viewport": dict(req.viewport) if req.viewport is not None else existing.viewport,
+            }
+        )
+        return await self.canvas_boards_repo.save(updated)
+
+    async def delete_canvas_board(self, board_id: str) -> bool:
+        return await self.canvas_boards_repo.delete(board_id)
+
+    async def duplicate_project(self, project_id: str) -> VideoProject:
+        """一键复用已有项目为新草稿，保留母版、剧本、分镜结构与绑定资产，清空旧渲染文件。"""
+
+        source = await self.projects_repo.get(project_id)
+        if source is None:
+            raise ValueError(f"项目不存在: {project_id}")
+        now = datetime.now(UTC)
+        cloned_sb = source.storyboard.model_copy(deep=True) if source.storyboard else None
+        if cloned_sb is not None:
+            for s in cloned_sb.shots:
+                s.id = f"sh_{uuid.uuid4().hex[:8]}"
+                s.status = "planned"
+                s.video_url = None
+                s.video_path = None
+                s.external_job_id = None
+                s.is_draft = False
+                s.version = 1
+                s.cost_cny = 0.0
+                s.elapsed_sec = 0.0
+                s.error_message = None
+        cloned = source.model_copy(
+            update={
+                "id": f"prj_{uuid.uuid4().hex[:10]}",
+                "title": f"{source.title} 副本",
+                "status": "planned",
+                "storyboard": cloned_sb,
+                "compose_result": None,
+                "total_cost_cny": 0.0,
+                "total_elapsed_sec": 0.0,
+                "redraw_count": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        return await self.projects_repo.save(cloned)
+
+    async def generate_social_copy(self, project_id: str) -> SocialCopyBundle:
+        """为成片一键生成小红书、TikTok、Instagram、Facebook 四平台高转化发布文案与标签。"""
+
+        project = await self.projects_repo.get(project_id)
+        if project is None:
+            raise ValueError(f"项目不存在: {project_id}")
+        highlights = [
+            (s.subtitle_text or s.title).strip()
+            for s in (project.storyboard.shots if project.storyboard else [])
+            if (s.subtitle_text or s.title).strip()
+        ][:4]
+        bullet_cn = "\n".join(f"• {h}" for h in highlights) if highlights else f"• {project.brief[:48]}"
+        core = project.title.split("·")[-1].strip() or project.title
+        items = [
+            SocialCopyItem(
+                platform="xiaohongshu",
+                platform_label="小红书",
+                headline=f"这波真香！{core} 细节实测完全超出预期",
+                caption=(
+                    f"最近被问爆的「{core}」直接上手实拍给你们看👇\n\n"
+                    f"{bullet_cn}\n\n"
+                    "全程无滤镜实测，细节和质感真能打。想看哪部分特写评论区告诉我！"
+                ),
+                hashtags=["好物分享", "细节控", "沉浸式体验", "真实测评", "必入清单"],
+            ),
+            SocialCopyItem(
+                platform="tiktok",
+                platform_label="TikTok",
+                headline=f"Wait until you see the detail on {core}",
+                caption=(
+                    f"Most people miss this on the first look 👀\n"
+                    f"{project.brief[:90]}\n"
+                    "Drop a comment if you want the full breakdown!"
+                ),
+                hashtags=["fyp", "satisfying", "productreview", "unboxing", "musthave"],
+            ),
+            SocialCopyItem(
+                platform="instagram",
+                platform_label="Instagram",
+                headline=f"Craftsmanship up close · {core}",
+                caption=(
+                    f"Designed for people who care about real texture and build quality.\n\n"
+                    f"{project.brief[:110]}\n\n"
+                    "Save this reel for inspiration & tap the link in bio for full specs."
+                ),
+                hashtags=["reels", "design", "industrialdesign", "studio", "creative"],
+            ),
+            SocialCopyItem(
+                platform="facebook",
+                platform_label="Facebook",
+                headline=f"为什么越来越多团队都在选 {core}？30 秒实拍看懂核心差别",
+                caption=(
+                    f"不用听纸面参数，直接看实拍拆解：\n{bullet_cn}\n\n"
+                    "需要完整规格资料或样品体验，欢迎直接私信获取详情。"
+                ),
+                hashtags=["品质优选", "产品实拍", "新品推荐", "海外精选"],
+            ),
+        ]
+        return SocialCopyBundle(project_id=project.id, items=items)
+
+    async def build_project_export_zip(self, project_id: str) -> tuple[bytes, str]:
+        """打包导出完整商业发布包 ZIP（主片 + 全部矩阵变体 + ASS/SRT 字幕 + 多平台文案 + 协议清单）。"""
+
+        project = await self.projects_repo.get(project_id)
+        if project is None or project.compose_result is None:
+            raise ValueError("该项目尚未合成主成片，请先完成合成再导出发布包")
+
+        social = await self.generate_social_copy(project_id)
+        shots = project.storyboard.shots if project.storyboard else []
+        from vidforge.providers.local_studio import _dimensions
+
+        w, h = _dimensions(project.aspect_ratio)
+        ass_text = build_karaoke_ass_content(shots, w, h, style="karaoke_ass")
+        srt_text = build_srt_content(shots)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            master_p = Path(project.compose_result.master_file_path)
+            if master_p.exists():
+                zf.write(master_p, arcname="master.mp4")
+            for v in project.compose_result.variants:
+                vp = Path(v.file_path)
+                if vp.exists():
+                    zf.write(vp, arcname=f"variants/variant_{v.variant_index}.mp4")
+            zf.writestr("subtitles/subtitles.ass", ass_text.encode("utf-8"))
+            zf.writestr("subtitles/subtitles.srt", srt_text.encode("utf-8"))
+            zf.writestr(
+                "social_copy.json",
+                json.dumps(social.model_dump(mode="json"), ensure_ascii=False, indent=2).encode("utf-8"),
+            )
+            zf.writestr(
+                "manifest.json",
+                json.dumps(project.compose_result.export_manifest, ensure_ascii=False, indent=2).encode(
+                    "utf-8"
+                ),
+            )
+
+        safe_name = f"vidforge_{project.id}_delivery.zip"
+        return buf.getvalue(), safe_name
+
+    async def extend_shot(
+        self,
+        project_id: str,
+        shot_id: str,
+        req: ExtendShotRequest,
+    ) -> VideoProject:
+        """镜头无缝续写：抽取当前镜头尾帧生成后续延长片段，并无缝拼接为更长连贯单镜。"""
+
+        project = await self.projects_repo.get(project_id)
+        if project is None or project.storyboard is None:
+            raise ValueError(f"项目不存在: {project_id}")
+        target = next((s for s in project.storyboard.shots if s.id == shot_id), None)
+        if target is None or not target.video_path or not Path(target.video_path).exists():
+            raise ValueError("该镜头尚未生成基础视频，无法执行续写")
+
+        tail_png = self.storage.allocate_path("frames", ".png", prefix=f"{target.id}_ext_tail")
+        extracted = await extract_last_frame(Path(target.video_path), tail_png)
+
+        creds = await self.config_repo.get_raw()
+        provider_id = target.provider_id or project.provider_id
+        raw_provider = ProviderRegistry.create(provider_id, storage=self.storage, credentials=creds)
+        director = GeminiDirectorProvider(creds)
+        provider = build_provider_chain(
+            raw_provider,
+            director=director,
+            enable_vlm_qa=False,
+            enable_ledger=True,
+            enable_cache=False,
+        )
+        ext_prompt = (
+            f"Seamless continuous extension of the previous shot. {req.prompt or target.prompt}"
+        ).strip()
+        ext_res = await provider.generate(
+            VideoGenerationRequest(
+                shot_id=f"{target.id}_ext",
+                prompt=ext_prompt,
+                duration_sec=float(req.extra_sec),
+                aspect_ratio=project.aspect_ratio,
+                language=project.language,
+                first_frame_path=extracted,
+                reference_image_paths=[extracted] if extracted else [],
+                project_id=project.id,
+                version=target.version + 1,
+                title=f"{target.title} 续写",
+            )
+        )
+
+        merged_path = self.storage.allocate_path("shots", ".mp4", prefix=f"{target.id}_merged")
+        await concat_two_videos(
+            Path(target.video_path),
+            ext_res.video_path,
+            merged_path,
+            aspect_ratio=project.aspect_ratio,
+        )
+        target.version += 1
+        target.video_path = str(merged_path)
+        target.video_url = self.storage.to_public_url(merged_path)
+        target.duration_sec = min(15.0, round(target.duration_sec + ext_res.duration_sec, 1))
+        target.cost_cny = round(target.cost_cny + ext_res.cost_cny, 2)
+        project.storyboard.total_duration_sec = round(
+            sum(s.duration_sec for s in project.storyboard.shots), 1
+        )
+        project.total_cost_cny = round(sum(s.cost_cny for s in project.storyboard.shots), 2)
+        return await self.projects_repo.save(project)
+
+    async def upscale_shot(
+        self,
+        project_id: str,
+        shot_id: str,
+        req: UpscaleShotRequest,
+    ) -> VideoProject:
+        """镜头高清放大：将已生成的 720p 镜头超分锐化提升至 1080p 或 4K 成片。"""
+
+        project = await self.projects_repo.get(project_id)
+        if project is None or project.storyboard is None:
+            raise ValueError(f"项目不存在: {project_id}")
+        target = next((s for s in project.storyboard.shots if s.id == shot_id), None)
+        if target is None or not target.video_path or not Path(target.video_path).exists():
+            raise ValueError("该镜头尚未生成视频，无法高清放大")
+
+        out_path = self.storage.allocate_path("shots", ".mp4", prefix=f"{target.id}_{req.resolution}")
+        await upscale_video_ffmpeg(
+            Path(target.video_path),
+            out_path,
+            resolution=req.resolution,
+            aspect_ratio=project.aspect_ratio,
+        )
+        target.version += 1
+        target.video_path = str(out_path)
+        target.video_url = self.storage.to_public_url(out_path)
+        target.is_draft = False
+        return await self.projects_repo.save(project)
